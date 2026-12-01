@@ -275,6 +275,11 @@ function LeadDetailDialogBody({
     lead.attrs._ad_name.trim() !== (lead.adContent ?? "").trim()
       ? lead.attrs._ad_name.trim()
       : null;
+  const secondaryAdBody =
+    lead.attrs?._ad_body?.trim() &&
+    lead.attrs._ad_body.trim() !== (lead.adContent ?? "").trim()
+      ? lead.attrs._ad_body.trim()
+      : null;
 
   const patch = (next: Partial<DraftState>) => {
     setDraft((d) => ({ ...d, ...next }));
@@ -814,13 +819,18 @@ function LeadDetailDialogBody({
                 <FileText className="size-3.5 shrink-0 max-[380px]:hidden sm:size-4" />
                 <span className="sm:hidden">Thông tin</span>
                 <span className="hidden sm:inline">Form &amp; Marketing</span>
+                {logsLoading && <Loader2 className="size-3 shrink-0 animate-spin text-primary/70" />}
               </TabsTrigger>
               <TabsTrigger value="logs" className={TAB_TRIGGER_CLASS}>
                 <History className="size-3.5 shrink-0 max-[380px]:hidden sm:size-4" />
                 <span className="truncate">Nhật ký</span>
-                <span className="rounded-full bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-slate-600 sm:px-2 sm:text-[11px]">
-                  {logs.length}
-                </span>
+                {logsLoading && logs.length === 0 ? (
+                  <Loader2 className="size-3 shrink-0 animate-spin text-slate-500" />
+                ) : (
+                  <span className="rounded-full bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-slate-600 sm:px-2 sm:text-[11px]">
+                    {logs.length}
+                  </span>
+                )}
               </TabsTrigger>
             </TabsList>
           </div>
@@ -1139,18 +1149,35 @@ function LeadDetailDialogBody({
                 <div className="grid gap-4 lg:grid-cols-2 lg:gap-6">
                   {/* Cột 1: Câu hỏi & dữ liệu từ form khách điền */}
                   <div className="min-w-0 rounded-xl border border-border bg-slate-50/60 p-4">
-                    <div className="mb-3 flex items-center justify-between">
+                    <div className="mb-3 flex items-center justify-between gap-2">
                       <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                         Dữ liệu từ Form / Tin nhắn / Bình luận
                       </div>
-                      {leftoverAttrs.length > 0 && (
-                        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-slate-700">
-                          {leftoverAttrs.length} trường
-                        </span>
+                      {logsLoading && leftoverAttrs.length === 0 ? (
+                        <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />
+                      ) : (
+                        leftoverAttrs.length > 0 && (
+                          <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-slate-700">
+                            {leftoverAttrs.length} trường
+                          </span>
+                        )
                       )}
                     </div>
 
-                    {leftoverAttrs.length === 0 ? (
+                    {logsLoading && leftoverAttrs.length === 0 ? (
+                      <div className="space-y-3 py-2" aria-busy="true">
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                          <Loader2 className="size-3.5 animate-spin text-primary" />
+                          <span>Đang tải dữ liệu Form &amp; Marketing...</span>
+                        </div>
+                        {[1, 2, 3].map((idx) => (
+                          <div key={idx} className="space-y-1.5 border-t border-slate-200/60 pt-2.5 first:border-t-0 first:pt-0">
+                            <div className="h-3 w-2/5 animate-pulse rounded bg-slate-200/80" />
+                            <div className="h-4 w-4/5 animate-pulse rounded bg-slate-200" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : leftoverAttrs.length === 0 ? (
                       <p className="py-6 text-center text-xs text-muted-foreground">
                         Không có câu trả lời nào chưa được cấu hình thành field phụ.
                       </p>
@@ -1201,8 +1228,13 @@ function LeadDetailDialogBody({
 
                   {/* Cột 2: Thông tin chiến dịch & kỹ thuật */}
                   <div className="min-w-0 rounded-xl border border-border bg-slate-50/60 p-4">
-                    <div className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      Chiến dịch & Thông số Marketing
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Chiến dịch &amp; Thông số Marketing
+                      </div>
+                      {logsLoading && (
+                        <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />
+                      )}
                     </div>
 
                     <dl className="space-y-3 text-sm">
@@ -1249,6 +1281,8 @@ function LeadDetailDialogBody({
                             )}
                           </dd>
                         </div>
+                      ) : logsLoading ? (
+                        <SkeletonRow label="Chiến dịch" widthClass="w-40" />
                       ) : (
                         <Row label="Chiến dịch" value="—" />
                       )}
@@ -1261,9 +1295,14 @@ function LeadDetailDialogBody({
                             <div className="wrap-break-word font-medium text-slate-800" title={lead.adContent}>
                               {lead.adContent}
                             </div>
+                            {secondaryAdBody && (
+                              <div className="mt-0.5 wrap-break-word text-xs text-slate-600">
+                                {secondaryAdBody}
+                              </div>
+                            )}
                             {secondaryAdName && (
                               <div className="mt-0.5 wrap-break-word text-xs text-muted-foreground">
-                                Tên bài QC: {secondaryAdName}
+                                Tên bài QC (Ads Manager): {secondaryAdName}
                               </div>
                             )}
                             {(marketingLinks.adPostUrl ||
@@ -1304,14 +1343,20 @@ function LeadDetailDialogBody({
                             )}
                           </dd>
                         </div>
+                      ) : logsLoading ? (
+                        <SkeletonRow label="Nội dung quảng cáo" widthClass="w-44" />
                       ) : (
                         <Row label="Nội dung quảng cáo" value="—" />
                       )}
 
-                      <Row
-                        label="Chi phí / lead"
-                        value={lead.costPerLead != null ? `${lead.costPerLead.toLocaleString("vi-VN")} đ` : "—"}
-                      />
+                      {lead.costPerLead == null && logsLoading ? (
+                        <SkeletonRow label="Chi phí / lead" widthClass="w-24" />
+                      ) : (
+                        <Row
+                          label="Chi phí / lead"
+                          value={lead.costPerLead != null ? `${lead.costPerLead.toLocaleString("vi-VN")} đ` : "—"}
+                        />
+                      )}
 
                       {/* Fanpage Facebook */}
                       {lead.facebookPageId && marketingLinks.fanpageUrl ? (
@@ -1337,6 +1382,8 @@ function LeadDetailDialogBody({
                             )}
                           </dd>
                         </div>
+                      ) : logsLoading ? (
+                        <SkeletonRow label="Fanpage Facebook" widthClass="w-36" />
                       ) : (
                         <Row label="Fanpage Facebook" value="—" />
                       )}
@@ -1804,6 +1851,19 @@ function AttrFieldInput({
 function withCurrent(options: { value: string; label: string }[], current: string | null) {
   if (!current || options.some((o) => o.value === current)) return options;
   return [{ value: current, label: current }, ...options];
+}
+
+function SkeletonRow({ label, widthClass = "w-32" }: { label: string; widthClass?: string }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <dt className="max-w-[55%] min-w-0 truncate text-muted-foreground" title={label}>
+        {label}
+      </dt>
+      <dd aria-hidden="true">
+        <div className={cn("h-4 animate-pulse rounded bg-slate-200/90", widthClass)} />
+      </dd>
+    </div>
+  );
 }
 
 function Row({ label, value }: { label: string; value: string }) {

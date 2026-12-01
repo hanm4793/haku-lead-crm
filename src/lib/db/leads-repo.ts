@@ -44,6 +44,8 @@ import {
   UNASSIGNED_FILTER_VALUE,
 } from "@/lib/constants";
 import { getLatestDataTimestamp } from "@/lib/facebook/last-sync";
+import { lookupAdCreativeById } from "@/lib/facebook/ad-creative-lookup";
+import { resolveLeadAdContent } from "@/lib/facebook/ad-page";
 import { normalizePhone, phoneKey, validatePhone } from "@/lib/leads/phone";
 import { ratio } from "@/lib/utils";
 
@@ -627,6 +629,7 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
   let resolvedAdContent = baseLead.adContent;
   let resolvedCostPerLead = baseLead.costPerLead;
   let resolvedAdAccountId: string | null = null;
+  let resolvedAttrs = { ...baseLead.attrs };
 
   // Tra cứu chính xác theo ID chuẩn của Meta (`facebookAdId` / `facebookCampaignId`) từ `meta_ad_insights`
   if (raw.facebookAdId || raw.facebookCampaignId) {
@@ -684,8 +687,67 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
     }
   }
 
+  // Nếu Lead có `facebookAdId` nhưng chưa từng tra cứu Creative chuẩn từ Meta API (VD: các lead cũ đang lưu tên bài QC tạm như "3"),
+  // tự động lấy Tiêu đề bài quảng cáo + Nội dung mở đầu + Link xem trước (`preview_shareable_link`) và lưu vĩnh viễn vào DB.
+  if (raw.facebookAdId && resolvedAttrs._ad_creative_v1 !== "1") {
+    try {
+      const adCreative = await lookupAdCreativeById(raw.facebookAdId, {
+        pageId: raw.facebookPageId,
+      });
+      if (adCreative) {
+        const rawAdName =
+          adCreative.adName ?? resolvedAttrs._ad_name ?? resolvedAdContent ?? null;
+        const betterAdContent =
+          resolveLeadAdContent({
+            adName: rawAdName,
+            creativeTitle: adCreative.title,
+            creativeBody: adCreative.bodySnippet,
+            pageName: raw.facebookPageName,
+          }) ?? resolvedAdContent;
+        if (betterAdContent) {
+          resolvedAdContent = betterAdContent;
+        }
+        if (!resolvedCampaign && adCreative.campaignName) {
+          resolvedCampaign = adCreative.campaignName;
+        }
+
+        const extraAttrs: Record<string, string> = { _ad_creative_v1: "1" };
+        if (rawAdName && resolvedAdContent && rawAdName !== resolvedAdContent) {
+          extraAttrs._ad_name = rawAdName;
+        }
+        if (
+          adCreative.bodySnippet &&
+          resolvedAdContent &&
+          adCreative.bodySnippet !== resolvedAdContent
+        ) {
+          extraAttrs._ad_body = adCreative.bodySnippet;
+        }
+        if (adCreative.postUrl) {
+          extraAttrs._ad_post_url = adCreative.postUrl;
+        }
+        if (adCreative.previewUrl) {
+          extraAttrs._ad_preview_url = adCreative.previewUrl;
+        }
+        resolvedAttrs = { ...resolvedAttrs, ...extraAttrs };
+
+        await db
+          .update(leads)
+          .set({
+            ...(resolvedAdContent ? { adContent: resolvedAdContent } : {}),
+            ...(resolvedCampaign && !baseLead.campaign ? { campaign: resolvedCampaign } : {}),
+            attrs: sql`coalesce(${leads.attrs}, '{}'::jsonb) || ${JSON.stringify(extraAttrs)}::jsonb`,
+          })
+          .where(eq(leads.facebookAdId, raw.facebookAdId))
+          .catch(() => {});
+      }
+    } catch {
+      // Không chặn mở chi tiết lead nếu Meta Graph API không phản hồi.
+    }
+  }
+
   return {
     ...baseLead,
+    attrs: resolvedAttrs,
     campaign: resolvedCampaign,
     adContent: resolvedAdContent,
     costPerLead: resolvedCostPerLead,

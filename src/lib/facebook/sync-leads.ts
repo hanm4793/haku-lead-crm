@@ -73,6 +73,7 @@ type FacebookPostNode = {
 type FacebookAdCreativeLookup = {
   id?: string;
   name?: string;
+  preview_shareable_link?: string;
   campaign?: { id?: string; name?: string };
   creative?: AdCreative | null;
 };
@@ -84,6 +85,7 @@ type ResolvedAdMeta = {
   title: string | null;
   bodySnippet: string | null;
   postUrl: string | null;
+  previewUrl: string | null;
 };
 
 const DETAILED_LEAD_FIELDS =
@@ -316,7 +318,7 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
         return adMetaCache.get(adId) ?? null;
       }
       const fields =
-        "id,name,campaign{id,name},creative{title,body,effective_object_story_id,object_story_spec,asset_feed_spec}";
+        "id,name,preview_shareable_link,campaign{id,name},creative{title,body,effective_object_story_id,object_story_spec,asset_feed_spec}";
       let node: FacebookAdCreativeLookup | null = null;
       try {
         node = await graphGet<FacebookAdCreativeLookup>(
@@ -336,7 +338,7 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
         }
       }
 
-      if (!node || (!node.creative && !node.name && !node.campaign)) {
+      if (!node || (!node.creative && !node.name && !node.campaign && !node.preview_shareable_link)) {
         adMetaCache.set(adId, null);
         return null;
       }
@@ -349,6 +351,7 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
         title: creative.title,
         bodySnippet: creative.bodySnippet,
         postUrl: creative.postUrl,
+        previewUrl: optionalText(node.preview_shareable_link),
       };
       adMetaCache.set(adId, resolved);
       return resolved;
@@ -421,8 +424,21 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
               if (adMeta?.postUrl) {
                 mapped.attrs._ad_post_url = adMeta.postUrl;
               }
+              if (adMeta?.previewUrl) {
+                mapped.attrs._ad_preview_url = adMeta.previewUrl;
+              }
+              if (
+                adMeta?.bodySnippet &&
+                mapped.adContent &&
+                adMeta.bodySnippet !== mapped.adContent
+              ) {
+                mapped.attrs._ad_body = adMeta.bodySnippet;
+              }
               if (rawAdName && mapped.adContent && rawAdName !== mapped.adContent) {
                 mapped.attrs._ad_name = rawAdName;
+              }
+              if (adMeta) {
+                mapped.attrs._ad_creative_v1 = "1";
               }
 
               await withPhoneLock(pageId, mapped.phone, async () => {

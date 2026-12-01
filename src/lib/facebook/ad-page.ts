@@ -71,6 +71,8 @@ const GENERIC_CTA_TITLES = new Set([
   "chat trong messenger",
   "chat in messenger",
   "messenger",
+  "form tren facebook",
+  "on facebook leads",
 ]);
 
 function foldForCompare(value: string): string {
@@ -85,6 +87,10 @@ function foldForCompare(value: string): string {
     .trim();
 }
 
+/**
+ * Kiểm tra tiêu đề/tên bài QC có phải là chuỗi mặc định vô nghĩa của Meta / mã số đặt tạm
+ * (VD: "3", "3 - Bản sao", "Ad 1", "Quảng cáo Khách hàng tiềm năng mới", "Đăng ký ngay", tên Fanpage) hay không.
+ */
 export function isGenericAdTitle(
   title: string | null | undefined,
   pageName?: string | null,
@@ -92,7 +98,17 @@ export function isGenericAdTitle(
   const trimmed = title?.trim();
   if (!trimmed) return true;
   const folded = foldForCompare(trimmed);
-  if (!folded) return true;
+  if (!folded || folded.length <= 2) return true;
+  if (/^\d+$/.test(folded)) return true;
+  if (/^(?:ad|qc|bai)\s*\d*(?:\s*(?:ban sao|copy)\s*\d*)?$/.test(folded)) return true;
+  if (/^\d+\s*(?:ban sao|copy)(?:\s*\d+)?$/.test(folded)) return true;
+  if (
+    /^quang cao (?:khach hang tiem nang|luot tuong tac|tin nhan|luu luong truy cap|doanh so|muc do nhan biet) moi\b/.test(
+      folded,
+    )
+  ) {
+    return true;
+  }
   if (GENERIC_CTA_TITLES.has(folded)) return true;
   if (pageName?.trim() && folded === foldForCompare(pageName)) return true;
   return false;
@@ -164,9 +180,10 @@ export function extractAdCreativeDetails(
 
 /**
  * Chọn nội dung hiển thị chính xác cho trường `Nội dung quảng cáo` (`adContent`) của Lead:
- * 1. Ưu tiên `creativeTitle` (Headline hiển thị trên quảng cáo) nếu không phải nhãn nút CTA chung chung hoặc tên Fanpage.
- * 2. Nếu Headline là CTA chung chung / trống, lấy dòng mở đầu bài quảng cáo (`bodySnippet`).
- * 3. Nếu không đọc được Creative, giữ nguyên `adName` (tên bài QC trong Ads Manager) hoặc `creativeTitle`.
+ * 1. Ưu tiên `creativeTitle` (Headline hiển thị trên quảng cáo) nếu có ý nghĩa thực sự.
+ * 2. Nếu Headline chung chung / mã số ("3", "Quảng cáo Khách hàng tiềm năng mới", "Đăng ký ngay"...),
+ *    lấy dòng mở đầu bài quảng cáo (`creativeBody`).
+ * 3. Tiếp theo lấy `adName` nếu `adName` có ý nghĩa, cuối cùng fallback về `creativeTitle ?? adName`.
  */
 export function resolveLeadAdContent(input: {
   adName?: string | null;
@@ -184,5 +201,8 @@ export function resolveLeadAdContent(input: {
   if (body) {
     return body;
   }
-  return adName ?? title ?? null;
+  if (adName && !isGenericAdTitle(adName, input.pageName)) {
+    return adName;
+  }
+  return title ?? adName ?? null;
 }

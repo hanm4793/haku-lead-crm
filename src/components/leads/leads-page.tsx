@@ -41,7 +41,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { useLeadLogs } from "@/hooks/use-lead-logs";
+import { invalidateLeadLogsCache, prefetchLeadLogs, useLeadLogs } from "@/hooks/use-lead-logs";
 import { useLeadPage } from "@/hooks/use-lead-page";
 import {
   appendActivityLogAction,
@@ -186,6 +186,7 @@ export function LeadsPage({
       const leadIdParam = params.get("leadId")?.trim();
       const detailTabParam = params.get("detailTab")?.trim();
       if (leadIdParam) {
+        prefetchLeadLogs(leadIdParam);
         setSelectedId(leadIdParam);
         if (
           detailTabParam === "care" ||
@@ -286,6 +287,13 @@ export function LeadsPage({
   const allowAssign = editor ? canAssignLead(editor.role) : true;
   const allowMarketingLinks = editor ? canOpenMarketingLinks(editor.role) : true;
   const { detailLead, logs: selectedLogs, loading: logsLoading, reload: reloadLogs } = useLeadLogs(selectedId);
+
+  // Nạp sẵn chi tiết của Lead Trước / Tiếp ở hậu cảnh khi đang mở popup để bấm chuyển trang là có ngay.
+  React.useEffect(() => {
+    if (!selectedId) return;
+    if (prevLeadId) prefetchLeadLogs(prevLeadId);
+    if (nextLeadId) prefetchLeadLogs(nextLeadId);
+  }, [selectedId, prevLeadId, nextLeadId]);
   const selected = React.useMemo(() => {
     if (!selectedId) return null;
     return mergeLeadWithDetail(
@@ -364,6 +372,7 @@ export function LeadsPage({
     }
 
     toast.success("Đã lưu thay đổi");
+    invalidateLeadLogsCache(lead.id);
     refetch();
     if (selectedId === lead.id) reloadLogs();
     return true;
@@ -413,6 +422,7 @@ export function LeadsPage({
   );
 
   const handleRowClick = React.useCallback((lead: Lead) => {
+    prefetchLeadLogs(lead.id);
     setSelectedId(lead.id);
   }, []);
 

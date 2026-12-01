@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   extractAdCreativeDetails,
+  isGenericAdTitle,
   pageIdFromCreative,
   resolveLeadAdContent,
 } from "./ad-page";
@@ -41,7 +42,7 @@ describe("extractAdCreativeDetails & resolveLeadAdContent", () => {
 
     expect(
       resolveLeadAdContent({
-        adName: "Ad_01_Copy",
+        adName: "3",
         creativeTitle: details.title,
         creativeBody: details.bodySnippet,
         pageName: "Thaco Hòa Bình",
@@ -49,23 +50,18 @@ describe("extractAdCreativeDetails & resolveLeadAdContent", () => {
     ).toBe("Ưu đãi KIA Carnival tháng 12 - Trả trước 250tr");
   });
 
-  it("falls back to first line of body when headline is a generic CTA or matches Fanpage name", () => {
-    expect(
-      resolveLeadAdContent({
-        adName: "Ad_02",
-        creativeTitle: "Đăng ký ngay",
-        creativeBody: "Báo giá lăn bánh Mazda CX-5 ưu đãi đặc biệt",
-        pageName: "Mazda Hòa Bình",
-      }),
-    ).toBe("Báo giá lăn bánh Mazda CX-5 ưu đãi đặc biệt");
+  it("rejects numeric codes ('3', '3 - Bản sao') and Meta default ad names in favor of body text", () => {
+    expect(isGenericAdTitle("3")).toBe(true);
+    expect(isGenericAdTitle("3 - Bản sao 2")).toBe(true);
+    expect(isGenericAdTitle("Quảng cáo Khách hàng tiềm năng mới - Bản sao")).toBe(true);
 
     expect(
       resolveLeadAdContent({
-        adName: "Ad_03",
-        creativeTitle: "Thaco Hòa Bình",
-        creativeBody: "KIA Seltos 2026 - Hỗ trợ trả góp 80%",
-        pageName: "Thaco Hòa Bình",
+        adName: "3",
+        creativeTitle: "Đăng ký ngay",
+        creativeBody: "Sở hữu Mercedes-Benz GLC 200 4MATIC ưu đãi tháng 11",
+        pageName: "Mercedes-Benz - An Du Hải Phòng",
       }),
-    ).toBe("KIA Seltos 2026 - Hỗ trợ trả góp 80%");
+    ).toBe("Sở hữu Mercedes-Benz GLC 200 4MATIC ưu đãi tháng 11");
   });
 });

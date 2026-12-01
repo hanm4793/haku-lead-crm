@@ -1,6 +1,9 @@
 import type { Lead } from "@/lib/types";
 
-/** Deep link Ads Manager. `act` là số tài khoản, không kèm tiền tố `act_`. */
+/**
+ * Deep link mở trực tiếp cửa sổ chi tiết/chỉnh sửa & xem trước của đúng Chiến dịch hoặc Bài quảng cáo
+ * trên Meta Ads Manager (`/campaigns/edit` & `/ads/edit`), tránh rơi vào danh sách hàng nghìn bài QC không lọc.
+ */
 export function adsManagerUrl(
   level: "campaign" | "ad",
   objectId: string,
@@ -11,7 +14,9 @@ export function adsManagerUrl(
   if (!act || !id) return null;
 
   const url = new URL(
-    `https://adsmanager.facebook.com/adsmanager/manage/${level === "campaign" ? "campaigns" : "ads"}`,
+    `https://adsmanager.facebook.com/adsmanager/manage/${
+      level === "campaign" ? "campaigns/edit" : "ads/edit"
+    }`,
   );
   url.searchParams.set("act", act);
   url.searchParams.set(level === "campaign" ? "selected_campaign_ids" : "selected_ad_ids", id);
@@ -35,7 +40,8 @@ function validHttpUrl(value: string | null | undefined): string | null {
 
 /**
  * Tạo các liên kết chuẩn cho khu vực "Chiến dịch & Thông số Marketing" trong chi tiết Lead.
- * - Link bài post quảng cáo công khai (`adPostUrl`) và link Fanpage (`fanpageUrl`) mở cho mọi vai trò có quyền xem Lead.
+ * - Link bài post / xem trước quảng cáo công khai (`adPostUrl`: ưu tiên bài post Facebook hoặc `preview_shareable_link` của Meta)
+ *   và link Fanpage (`fanpageUrl`) mở cho mọi vai trò có quyền xem Lead.
  * - Link sang màn `/marketing` nội bộ và `Meta Ads Manager` chỉ cấp khi `canOpenMarketingLinks = true`.
  */
 export function resolveLeadMarketingLinks(
@@ -72,7 +78,10 @@ export function resolveLeadMarketingLinks(
       : null;
 
   let adPostUrl =
-    validHttpUrl(lead.attrs?._ad_post_url) ?? validHttpUrl(lead.attrs?.link_comment) ?? null;
+    validHttpUrl(lead.attrs?._ad_post_url) ??
+    validHttpUrl(lead.attrs?._ad_preview_url) ??
+    validHttpUrl(lead.attrs?.link_comment) ??
+    null;
   if (!adPostUrl && lead.attrs?.post_id?.trim()) {
     const match = /^(\d{5,})_(\d{5,})$/.exec(lead.attrs.post_id.trim());
     if (match) {

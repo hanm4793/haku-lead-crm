@@ -642,6 +642,8 @@ describe("syncFacebookLeads", () => {
         facebookAdId: "ad-carnival-1",
         facebookCampaignId: "camp-kia-1",
         attrs: {
+          _ad_body: "Báo giá lăn bánh KIA Carnival mới nhất",
+          _ad_creative_v1: "1",
           _ad_name: "Ad_01_Copy",
           _ad_post_url: "https://www.facebook.com/102838068749392/posts/1169343658767868",
         },
