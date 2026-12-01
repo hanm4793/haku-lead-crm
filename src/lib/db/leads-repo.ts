@@ -627,7 +627,6 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
 
   let resolvedCampaign = baseLead.campaign;
   let resolvedAdContent = baseLead.adContent;
-  let resolvedCostPerLead = baseLead.costPerLead;
   let resolvedAdAccountId: string | null = null;
   let resolvedAttrs = { ...baseLead.attrs };
 
@@ -640,8 +639,6 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
             adAccountId: sql<string | null>`max(${metaAdInsights.adAccountId})`,
             adName: sql<string | null>`max(${metaAdInsights.objectName})`,
             campaignName: sql<string | null>`max(${metaAdInsights.campaignName})`,
-            totalSpend: sql<number>`coalesce(sum(${metaAdInsights.spend}), 0)::float8`,
-            totalLeads: sql<number>`coalesce(sum(${metaAdInsights.leads}), 0)::int`,
           })
           .from(metaAdInsights)
           .where(and(eq(metaAdInsights.level, "ad"), eq(metaAdInsights.objectId, raw.facebookAdId)));
@@ -653,9 +650,6 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
           }
           if (!resolvedAdContent && adInsight.adName) {
             resolvedAdContent = adInsight.adName;
-          }
-          if (resolvedCostPerLead == null && adInsight.totalLeads > 0 && adInsight.totalSpend > 0) {
-            resolvedCostPerLead = Math.round(adInsight.totalSpend / adInsight.totalLeads);
           }
         }
       }
@@ -750,7 +744,7 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
     attrs: resolvedAttrs,
     campaign: resolvedCampaign,
     adContent: resolvedAdContent,
-    costPerLead: resolvedCostPerLead,
+    costPerLead: null,
     facebookPageName: raw.facebookPageName ?? null,
     facebookAdId: raw.facebookAdId ?? null,
     facebookCampaignId: raw.facebookCampaignId ?? null,

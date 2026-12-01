@@ -1349,15 +1349,6 @@ function LeadDetailDialogBody({
                         <Row label="Nội dung quảng cáo" value="—" />
                       )}
 
-                      {lead.costPerLead == null && logsLoading ? (
-                        <SkeletonRow label="Chi phí / lead" widthClass="w-24" />
-                      ) : (
-                        <Row
-                          label="Chi phí / lead"
-                          value={lead.costPerLead != null ? `${lead.costPerLead.toLocaleString("vi-VN")} đ` : "—"}
-                        />
-                      )}
-
                       {/* Fanpage Facebook */}
                       {lead.facebookPageId && marketingLinks.fanpageUrl ? (
                         <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
