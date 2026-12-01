@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
 import {
   ArrowRightLeft,
   Check,
@@ -270,11 +269,6 @@ function LeadDetailDialogBody({
     () => resolveLeadMarketingLinks(lead, { canOpenMarketingLinks }),
     [lead, canOpenMarketingLinks],
   );
-  const secondaryAdName =
-    lead.attrs?._ad_name?.trim() &&
-    lead.attrs._ad_name.trim() !== (lead.adContent ?? "").trim()
-      ? lead.attrs._ad_name.trim()
-      : null;
   const secondaryAdBody =
     lead.attrs?._ad_body?.trim() &&
     lead.attrs._ad_body.trim() !== (lead.adContent ?? "").trim()
@@ -1240,47 +1234,7 @@ function LeadDetailDialogBody({
                     <dl className="space-y-3 text-sm">
                       {/* Chiến dịch */}
                       {lead.campaign ? (
-                        <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-                          <dt className="shrink-0 text-muted-foreground">Chiến dịch</dt>
-                          <dd className="min-w-0 sm:text-right">
-                            {marketingLinks.campaignCrmUrl ? (
-                              <Link
-                                href={marketingLinks.campaignCrmUrl}
-                                className="wrap-break-word font-medium text-primary underline-offset-2 hover:underline"
-                                title="Mở chiến dịch trong màn Marketing"
-                              >
-                                {lead.campaign}
-                              </Link>
-                            ) : (
-                              <span className="wrap-break-word font-medium text-slate-800" title={lead.campaign}>
-                                {lead.campaign}
-                              </span>
-                            )}
-                            {(marketingLinks.campaignCrmUrl || marketingLinks.campaignAdsManagerUrl) && (
-                              <div className="mt-1.5 flex flex-wrap gap-1.5 sm:justify-end">
-                                {marketingLinks.campaignCrmUrl && (
-                                  <Link
-                                    href={marketingLinks.campaignCrmUrl}
-                                    className="inline-flex touch-manipulation items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100"
-                                  >
-                                    <span>Thống kê chiến dịch</span>
-                                  </Link>
-                                )}
-                                {marketingLinks.campaignAdsManagerUrl && (
-                                  <a
-                                    href={marketingLinks.campaignAdsManagerUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex touch-manipulation items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 hover:text-blue-800"
-                                  >
-                                    <span>Ads Manager</span>
-                                    <ExternalLink className="size-3" />
-                                  </a>
-                                )}
-                              </div>
-                            )}
-                          </dd>
-                        </div>
+                        <Row label="Chiến dịch" value={lead.campaign} />
                       ) : logsLoading ? (
                         <SkeletonRow label="Chiến dịch" widthClass="w-40" />
                       ) : (
@@ -1289,27 +1243,20 @@ function LeadDetailDialogBody({
 
                       {/* Nội dung / Tiêu đề quảng cáo */}
                       {lead.adContent ? (
-                        <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-                          <dt className="shrink-0 text-muted-foreground">Nội dung quảng cáo</dt>
-                          <dd className="min-w-0 sm:text-right">
-                            <div className="wrap-break-word font-medium text-slate-800" title={lead.adContent}>
-                              {lead.adContent}
-                            </div>
-                            {secondaryAdBody && (
-                              <div className="mt-0.5 wrap-break-word text-xs text-slate-600">
-                                {secondaryAdBody}
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                            <dt className="shrink-0 text-muted-foreground">Nội dung quảng cáo</dt>
+                            <dd className="min-w-0 sm:text-right">
+                              <div className="wrap-break-word font-medium text-slate-800" title={lead.adContent}>
+                                {lead.adContent}
                               </div>
-                            )}
-                            {secondaryAdName && (
-                              <div className="mt-0.5 wrap-break-word text-xs text-muted-foreground">
-                                Tên bài QC (Ads Manager): {secondaryAdName}
-                              </div>
-                            )}
-                            {(marketingLinks.adPostUrl ||
-                              marketingLinks.adCrmUrl ||
-                              marketingLinks.adAdsManagerUrl) && (
-                              <div className="mt-1.5 flex flex-wrap gap-1.5 sm:justify-end">
-                                {marketingLinks.adPostUrl && (
+                              {secondaryAdBody && (
+                                <div className="mt-0.5 wrap-break-word text-xs text-slate-600">
+                                  {secondaryAdBody}
+                                </div>
+                              )}
+                              {marketingLinks.adPostUrl && (
+                                <div className="mt-1.5 flex flex-wrap gap-1.5 sm:justify-end">
                                   <a
                                     href={marketingLinks.adPostUrl}
                                     target="_blank"
@@ -1319,29 +1266,10 @@ function LeadDetailDialogBody({
                                     <span>Xem bài quảng cáo</span>
                                     <ExternalLink className="size-3" />
                                   </a>
-                                )}
-                                {marketingLinks.adCrmUrl && (
-                                  <Link
-                                    href={marketingLinks.adCrmUrl}
-                                    className="inline-flex touch-manipulation items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100"
-                                  >
-                                    <span>Thống kê QC</span>
-                                  </Link>
-                                )}
-                                {marketingLinks.adAdsManagerUrl && (
-                                  <a
-                                    href={marketingLinks.adAdsManagerUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex touch-manipulation items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 hover:text-blue-800"
-                                  >
-                                    <span>Ads Manager</span>
-                                    <ExternalLink className="size-3" />
-                                  </a>
-                                )}
-                              </div>
-                            )}
-                          </dd>
+                                </div>
+                              )}
+                            </dd>
+                          </div>
                         </div>
                       ) : logsLoading ? (
                         <SkeletonRow label="Nội dung quảng cáo" widthClass="w-44" />
