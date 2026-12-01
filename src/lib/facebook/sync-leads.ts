@@ -13,6 +13,11 @@ import { getDefaultProject } from "@/lib/db/project-repo";
 import { notifyNewFacebookLeads } from "@/lib/push/web-push";
 import { FacebookGraphError, graphGet, graphGetAllData } from "./graph-client";
 import {
+  extractAdCreativeDetails,
+  resolveLeadAdContent,
+  type AdCreative,
+} from "./ad-page";
+import {
   mapFacebookCommentLead,
   mapFacebookConversationLead,
   mapFacebookLeadFields,
@@ -60,8 +65,25 @@ type FacebookLead = {
 type FacebookPostNode = {
   id: string;
   message?: string;
+  permalink_url?: string;
   created_time?: string;
   comments?: { data?: FacebookCommentNode[] };
+};
+
+type FacebookAdCreativeLookup = {
+  id?: string;
+  name?: string;
+  campaign?: { id?: string; name?: string };
+  creative?: AdCreative | null;
+};
+
+type ResolvedAdMeta = {
+  adName: string | null;
+  campaignId: string | null;
+  campaignName: string | null;
+  title: string | null;
+  bodySnippet: string | null;
+  postUrl: string | null;
 };
 
 const DETAILED_LEAD_FIELDS =
@@ -287,6 +309,51 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
 
     let canSyncMessaging = true;
     let canSyncComments = true;
+    const adMetaCache = new Map<string, ResolvedAdMeta | null>();
+
+    async function fetchAdMeta(adId: string, pageAccessToken: string): Promise<ResolvedAdMeta | null> {
+      if (adMetaCache.has(adId)) {
+        return adMetaCache.get(adId) ?? null;
+      }
+      const fields =
+        "id,name,campaign{id,name},creative{title,body,effective_object_story_id,object_story_spec,asset_feed_spec}";
+      let node: FacebookAdCreativeLookup | null = null;
+      try {
+        node = await graphGet<FacebookAdCreativeLookup>(
+          `/${adId}`,
+          { fields },
+          { accessToken: config!.token },
+        );
+      } catch {
+        try {
+          node = await graphGet<FacebookAdCreativeLookup>(
+            `/${adId}`,
+            { fields },
+            { accessToken: pageAccessToken },
+          );
+        } catch {
+          node = null;
+        }
+      }
+
+      if (!node || (!node.creative && !node.name && !node.campaign)) {
+        adMetaCache.set(adId, null);
+        return null;
+      }
+
+      const creative = extractAdCreativeDetails(node.creative);
+      const resolved: ResolvedAdMeta = {
+        adName: optionalText(node.name),
+        campaignId: optionalText(node.campaign?.id),
+        campaignName: optionalText(node.campaign?.name),
+        title: creative.title,
+        bodySnippet: creative.bodySnippet,
+        postUrl: creative.postUrl,
+      };
+      adMetaCache.set(adId, resolved);
+      return resolved;
+    }
+
     async function syncSinglePage(pageId: string) {
       const pageAuth = pageTokens.get(pageId);
       if (!pageAuth) {
@@ -335,10 +402,28 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
               if (cutoffMs !== null && leadCreatedAt && leadCreatedAt.getTime() < cutoffMs) {
                 continue;
               }
-              const mapped = mapFacebookLeadFields(facebookLead.field_data ?? [], {
-                campaignName: facebookLead.campaign_name,
-                adName: facebookLead.ad_name,
+              const adId = optionalText(facebookLead.ad_id);
+              const adMeta = adId ? await fetchAdMeta(adId, pageAuth.token) : null;
+              const rawAdName = optionalText(facebookLead.ad_name) ?? adMeta?.adName ?? null;
+              const resolvedAdContent = resolveLeadAdContent({
+                adName: rawAdName,
+                creativeTitle: adMeta?.title,
+                creativeBody: adMeta?.bodySnippet,
+                pageName: pageAuth.name,
               });
+              const resolvedCampaign =
+                optionalText(facebookLead.campaign_name) ?? adMeta?.campaignName ?? null;
+
+              const mapped = mapFacebookLeadFields(facebookLead.field_data ?? [], {
+                campaignName: resolvedCampaign,
+                adName: resolvedAdContent,
+              });
+              if (adMeta?.postUrl) {
+                mapped.attrs._ad_post_url = adMeta.postUrl;
+              }
+              if (rawAdName && mapped.adContent && rawAdName !== mapped.adContent) {
+                mapped.attrs._ad_name = rawAdName;
+              }
 
               await withPhoneLock(pageId, mapped.phone, async () => {
                 try {
@@ -361,9 +446,10 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                     ...(hasAttrs ? { attrs: { ...(existing?.attrs ?? {}), ...mapped.attrs } } : {}),
                     facebookFormId: form.id,
                     facebookPageId: pageId,
-                    facebookAdId: optionalText(facebookLead.ad_id),
+                    facebookAdId: adId,
                     facebookAdsetId: optionalText(facebookLead.adset_id),
-                    facebookCampaignId: optionalText(facebookLead.campaign_id),
+                    facebookCampaignId:
+                      optionalText(facebookLead.campaign_id) ?? adMeta?.campaignId ?? null,
                   };
 
                   if (existing) {
@@ -568,7 +654,7 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
           `/${pageId}/published_posts`,
           {
             fields:
-              "id,message,created_time,comments.filter(stream).limit(50){id,message,from,created_time,permalink_url}",
+              "id,message,permalink_url,created_time,comments.filter(stream).limit(50){id,message,from,created_time,permalink_url}",
             limit: "15",
           },
           { accessToken: pageAuth.token },
@@ -611,6 +697,7 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
             const mapped = mapFacebookCommentLead(comment, pageId, {
               postId: post.id,
               postMessage: post.message,
+              postPermalinkUrl: post.permalink_url,
             });
             if (!mapped || !mapped.phone) continue;
 
@@ -635,6 +722,9 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                     .set({
                       ...(nextName ? { name: nextName } : {}),
                       ...(nextPhone ? { phone: nextPhone } : {}),
+                      ...(!existing.adContent && mapped.adContent
+                        ? { adContent: mapped.adContent }
+                        : {}),
                       attrs: nextAttrs,
                       ...(projectId ? { projectId } : {}),
                       facebookPageId: pageId,

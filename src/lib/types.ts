@@ -105,6 +105,16 @@ export interface Lead {
   costPerLead: number | null;
   /** Meta Page ID khi lead đến từ Facebook Lead Ads. */
   facebookPageId: string | null;
+  /** Tên Fanpage Facebook (nạp khi mở chi tiết lead). */
+  facebookPageName?: string | null;
+  /** Meta Ad ID chuẩn gắn với lead (nếu có). */
+  facebookAdId?: string | null;
+  /** Meta Campaign ID chuẩn gắn với lead (nếu có). */
+  facebookCampaignId?: string | null;
+  /** Mã TKQC Meta (`act_...`) tra từ `meta_ad_insights` — chỉ cấp cho role có quyền Marketing. */
+  facebookAdAccountId?: string | null;
+  /** Meta Lead Form ID chuẩn gắn với lead (nếu có). */
+  facebookFormId?: string | null;
 }
 
 export interface LeadFilters {

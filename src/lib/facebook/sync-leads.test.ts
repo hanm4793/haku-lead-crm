@@ -593,5 +593,61 @@ describe("syncFacebookLeads", () => {
       expect(q.sql).not.toContain('"leads"."project_id"');
     }
   });
+
+  it("enriches Form leads with exact Ad Creative headline and public post URL when Meta returns creative metadata", async () => {
+    const { db, inserted } = createDb();
+    mocks.getDb.mockReturnValue(db);
+    mocks.graphGetAllData
+      .mockResolvedValueOnce([{ id: "form-kia", name: "Form Báo Giá KIA" }])
+      .mockResolvedValueOnce([
+        {
+          id: "fb-creative-1",
+          created_time: "2026-11-25T08:00:00+0000",
+          field_data: [
+            { name: "full_name", values: ["Lương Hạnh"] },
+            { name: "phone_number", values: ["0965988294"] },
+          ],
+          ad_id: "ad-carnival-1",
+          ad_name: "Ad_01_Copy",
+          campaign_id: "camp-kia-1",
+          campaign_name: "KIA Hòa Bình T11",
+        },
+      ]);
+
+    mocks.graphGet.mockImplementation(async (path: string) => {
+      if (path === "/ad-carnival-1") {
+        return {
+          id: "ad-carnival-1",
+          name: "Ad_01_Copy",
+          campaign: { id: "camp-kia-1", name: "KIA Hòa Bình T11" },
+          creative: {
+            title: "Ưu đãi KIA Carnival tháng 11 - Trả trước 250 triệu",
+            body: "Báo giá lăn bánh KIA Carnival mới nhất",
+            effective_object_story_id: "102838068749392_1169343658767868",
+          },
+        };
+      }
+      return { data: [] };
+    });
+
+    const res = await syncFacebookLeads();
+
+    expect(res).toMatchObject({ imported: 1, errors: 0 });
+    expect(inserted).toContainEqual({
+      table: leads,
+      values: expect.objectContaining({
+        facebookLeadId: "fb-creative-1",
+        campaign: "KIA Hòa Bình T11",
+        adContent: "Ưu đãi KIA Carnival tháng 11 - Trả trước 250 triệu",
+        facebookAdId: "ad-carnival-1",
+        facebookCampaignId: "camp-kia-1",
+        attrs: {
+          _ad_name: "Ad_01_Copy",
+          _ad_post_url: "https://www.facebook.com/102838068749392/posts/1169343658767868",
+        },
+      }),
+      inTransaction: true,
+    });
+  });
 });
 

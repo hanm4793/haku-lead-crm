@@ -26,6 +26,11 @@ export function canViewMarketing(role: UserRole): boolean {
   return role === "SUPER_ADMIN";
 }
 
+/** Mở liên kết sang màn Marketing nội bộ hoặc Meta Ads Manager từ chi tiết Lead — chỉ super admin. */
+export function canOpenMarketingLinks(role: UserRole): boolean {
+  return canViewMarketing(role);
+}
+
 /** Sinh tệp khách hàng (Audience) theo dự án/fanpage và đẩy ngược lên Facebook / xuất tệp Ads. */
 export function canManageAudiences(role: UserRole): boolean {
   return role === "SUPER_ADMIN";

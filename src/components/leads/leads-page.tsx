@@ -55,8 +55,10 @@ import {
   canEditLead,
   canEditLeadProfile,
   canImportLeads,
+  canOpenMarketingLinks,
   type UserRole,
 } from "@/lib/auth/roles";
+import { mergeLeadWithDetail } from "@/lib/leads/merge-detail";
 import { DEFAULT_LEAD_CATALOG, type LeadCatalogOptions } from "@/lib/catalog";
 import type { AttrFieldRow } from "@/lib/db/attr-fields-repo";
 import type { LeadPage } from "@/lib/db/leads-repo";
@@ -282,14 +284,14 @@ export function LeadsPage({
   const allowCreate = editor ? canCreateLead(editor.role) : true;
   const allowImport = editor ? canImportLeads(editor.role) : true;
   const allowAssign = editor ? canAssignLead(editor.role) : true;
+  const allowMarketingLinks = editor ? canOpenMarketingLinks(editor.role) : true;
   const { detailLead, logs: selectedLogs, loading: logsLoading, reload: reloadLogs } = useLeadLogs(selectedId);
   const selected = React.useMemo(() => {
-    if (!baseSelected) {
-      return detailLead && detailLead.id === selectedId ? detailLead : null;
-    }
-    return detailLead && detailLead.id === baseSelected.id
-      ? { ...detailLead, ...baseSelected, attrs: detailLead.attrs }
-      : baseSelected;
+    if (!selectedId) return null;
+    return mergeLeadWithDetail(
+      baseSelected,
+      detailLead && detailLead.id === selectedId ? detailLead : null,
+    );
   }, [baseSelected, detailLead, selectedId]);
 
   const hasActiveFilters =
@@ -994,6 +996,7 @@ export function LeadsPage({
         readOnly={selected ? !leadEditable(selected) : false}
         canEditProfile={selected ? leadProfileEditable(selected) : false}
         canAssign={allowAssign}
+        canOpenMarketingLinks={allowMarketingLinks}
         onPrev={prevLeadId ? () => setSelectedId(prevLeadId) : undefined}
         onNext={nextLeadId ? () => setSelectedId(nextLeadId) : undefined}
         onLogCall={selected ? (kind, msg) => handleLogCall(selected, kind, msg) : undefined}

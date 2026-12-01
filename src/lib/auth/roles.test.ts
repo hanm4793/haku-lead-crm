@@ -19,6 +19,7 @@ import {
   canManageProjects,
   canManageSettings,
   canManageUsers,
+  canOpenMarketingLinks,
   canSeeNav,
   canSuggestAttrFieldsFromSample,
   canSyncFacebook,
@@ -61,6 +62,9 @@ describe("menu", () => {
     expect(canViewMarketing("SUPER_ADMIN")).toBe(true);
     expect(canViewMarketing("PARTNER_ADMIN")).toBe(false);
     expect(canViewMarketing("STAFF")).toBe(false);
+    expect(canOpenMarketingLinks("SUPER_ADMIN")).toBe(true);
+    expect(canOpenMarketingLinks("PARTNER_ADMIN")).toBe(false);
+    expect(canOpenMarketingLinks("STAFF")).toBe(false);
 
     expect(canManageAudiences("SUPER_ADMIN")).toBe(true);
     expect(canManageAudiences("PARTNER_ADMIN")).toBe(false);
@@ -387,6 +391,9 @@ describe("AI", () => {
     expect(canViewMarketing("SUPER_ADMIN")).toBe(true);
     expect(canViewMarketing("PARTNER_ADMIN")).toBe(false);
     expect(canViewMarketing("STAFF")).toBe(false);
+    expect(canOpenMarketingLinks("SUPER_ADMIN")).toBe(true);
+    expect(canOpenMarketingLinks("PARTNER_ADMIN")).toBe(false);
+    expect(canOpenMarketingLinks("STAFF")).toBe(false);
   });
 });
 

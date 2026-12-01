@@ -2,10 +2,15 @@ import { inArray, and, eq, sql } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
 import { ensureDiscoveredFacebookPages } from "@/lib/db/facebook-pages-repo";
-import { metaAdInsights, metaSyncRuns } from "@/lib/db/schema";
+import { leads, metaAdInsights, metaSyncRuns } from "@/lib/db/schema";
 
 import { pageLabelFromCampaigns } from "@/lib/marketing/insights-view";
-import { pageIdFromCreative, type AdCreative } from "./ad-page";
+import {
+  extractAdCreativeDetails,
+  pageIdFromCreative,
+  resolveLeadAdContent,
+  type AdCreative,
+} from "./ad-page";
 import { listAccessibleAdAccounts } from "./custom-audiences";
 import { getFacebookConfig, normalizeAdAccountId } from "./env";
 import { FacebookGraphError, graphGetAllData } from "./graph-client";
@@ -50,6 +55,7 @@ type FacebookInsight = {
 
 type FacebookAdCatalogItem = {
   id?: string;
+  name?: string;
   creative?: AdCreative | null;
 };
 
@@ -163,11 +169,22 @@ function metricValues(row: FacebookInsight) {
   };
 }
 
-async function loadPageByAdId(adAccountId: string, adIds?: string[]): Promise<Map<string, string>> {
+type AdCatalogMeta = {
+  pageId: string | null;
+  adName: string | null;
+  title: string | null;
+  bodySnippet: string | null;
+  postUrl: string | null;
+};
+
+async function loadAdCatalogMeta(
+  adAccountId: string,
+  adIds?: string[],
+): Promise<Map<string, AdCatalogMeta>> {
   const uniqueIds = adIds ? [...new Set(adIds.filter(Boolean))] : [];
   if (adIds && uniqueIds.length === 0) return new Map();
 
-  const pages = new Map<string, string>();
+  const metaByAd = new Map<string, AdCatalogMeta>();
   const chunks: Array<string[] | null> =
     uniqueIds.length > 0
       ? Array.from({ length: Math.ceil(uniqueIds.length / 100) }, (_, i) =>
@@ -178,7 +195,8 @@ async function loadPageByAdId(adAccountId: string, adIds?: string[]): Promise<Ma
   for (const chunk of chunks) {
     const ads = await withGraphRetry(() =>
       graphGetAllData<FacebookAdCatalogItem>(`/${adAccountId}/ads`, {
-        fields: "id,creative{actor_id,effective_object_story_id,object_story_spec}",
+        fields:
+          "id,name,creative{title,body,actor_id,effective_object_story_id,object_story_spec,asset_feed_spec}",
         limit: "200",
         ...(chunk
           ? { filtering: JSON.stringify([{ field: "id", operator: "IN", value: chunk }]) }
@@ -187,11 +205,19 @@ async function loadPageByAdId(adAccountId: string, adIds?: string[]): Promise<Ma
     );
     for (const ad of ads) {
       const adId = optionalText(ad.id);
+      if (!adId) continue;
       const pageId = pageIdFromCreative(ad.creative);
-      if (adId && pageId) pages.set(adId, pageId);
+      const creative = extractAdCreativeDetails(ad.creative);
+      metaByAd.set(adId, {
+        pageId,
+        adName: optionalText(ad.name),
+        title: creative.title,
+        bodySnippet: creative.bodySnippet,
+        postUrl: creative.postUrl,
+      });
     }
   }
-  return pages;
+  return metaByAd;
 }
 
 function dateWindows(since: string, until: string, days: number) {
@@ -268,10 +294,42 @@ async function syncInsightsForAccount(
     })(),
   ]);
 
-  let pageByAd = new Map<string, string>();
+  const pageByAd = new Map<string, string>();
+  let catalogByAd = new Map<string, AdCatalogMeta>();
   try {
     const activeAdIds = adRows.map((r) => optionalText(r.ad_id)).filter((id): id is string => id !== null);
-    pageByAd = await loadPageByAdId(adAccountId, activeAdIds);
+    catalogByAd = await loadAdCatalogMeta(adAccountId, activeAdIds);
+    for (const [adId, meta] of catalogByAd.entries()) {
+      if (meta.pageId) pageByAd.set(adId, meta.pageId);
+    }
+
+    // Backfill tiêu đề quảng cáo & link bài post chuẩn sang bảng `leads` cho các lead khớp đúng `facebook_ad_id`
+    for (const [adId, meta] of catalogByAd.entries()) {
+      if (!meta.title && !meta.bodySnippet && !meta.postUrl) continue;
+      const resolvedAdContent = resolveLeadAdContent({
+        adName: meta.adName,
+        creativeTitle: meta.title,
+        creativeBody: meta.bodySnippet,
+      });
+      const extraAttrs: Record<string, string> = {};
+      if (meta.postUrl) extraAttrs._ad_post_url = meta.postUrl;
+      if (meta.adName && resolvedAdContent && meta.adName !== resolvedAdContent) {
+        extraAttrs._ad_name = meta.adName;
+      }
+      try {
+        await db
+          .update(leads)
+          .set({
+            ...(resolvedAdContent ? { adContent: resolvedAdContent } : {}),
+            ...(Object.keys(extraAttrs).length > 0
+              ? { attrs: sql`coalesce(${leads.attrs}, '{}'::jsonb) || ${JSON.stringify(extraAttrs)}::jsonb` }
+              : {}),
+          })
+          .where(eq(leads.facebookAdId, adId));
+      } catch {
+        // Best-effort backfill: không chặn luồng lưu Insights.
+      }
+    }
 
     // Fallback: nếu có ads chưa resolve được pageId, dùng pageId đã lưu từ lần sync trước
     const missingIds = activeAdIds.filter((id) => !pageByAd.has(id));

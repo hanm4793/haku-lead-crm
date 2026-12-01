@@ -582,7 +582,13 @@ export type MappedCommentLead = {
 export function mapFacebookCommentLead(
   comment: FacebookCommentNode,
   pageId: string,
-  postContext?: { postId?: string; postMessage?: string | null; campaignName?: string | null; adName?: string | null },
+  postContext?: {
+    postId?: string;
+    postMessage?: string | null;
+    postPermalinkUrl?: string | null;
+    campaignName?: string | null;
+    adName?: string | null;
+  },
 ): MappedCommentLead | null {
   if (comment.from?.id === pageId) return null;
   const message = (comment.message ?? "").trim();
@@ -606,6 +612,9 @@ export function mapFacebookCommentLead(
   }
   if (postContext?.postId) {
     attrs.post_id = postContext.postId;
+  }
+  if (postContext?.postPermalinkUrl?.trim()) {
+    attrs._ad_post_url = postContext.postPermalinkUrl.trim();
   }
 
   const parsedDate = comment.created_time ? new Date(comment.created_time) : undefined;

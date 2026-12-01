@@ -2,7 +2,16 @@ import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, or, sql, type SQL, t
 
 import { listAttrFields, type AttrFieldRow } from "@/lib/db/attr-fields-repo";
 import { getDb } from "@/lib/db/client";
-import { activityLogs, appUsers, brands, leads, locations, products } from "@/lib/db/schema";
+import {
+  activityLogs,
+  appUsers,
+  brands,
+  facebookPages,
+  leads,
+  locations,
+  metaAdInsights,
+  products,
+} from "@/lib/db/schema";
 import { getCatalogLabels, getDefaultProject, getProjectById, toProjectInfo } from "@/lib/db/project-repo";
 import { listAssignableStaff } from "@/lib/db/users-repo";
 import {
@@ -10,6 +19,7 @@ import {
   canEditLead,
   canEditLeadProfile,
   canImportLeads,
+  canOpenMarketingLinks,
   dataScope,
   resolveManualLeadAssignee,
   type UserRole,
@@ -591,11 +601,100 @@ export async function queryLeadsByCriteria(
 }
 
 export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead | null> {
-  const rows = await selectLeadRows()
+  const db = getDb();
+  const rows = await db
+    .select({
+      ...LEAD_SELECTION,
+      facebookPageName: facebookPages.name,
+      facebookAdId: leads.facebookAdId,
+      facebookCampaignId: leads.facebookCampaignId,
+      facebookFormId: leads.facebookFormId,
+    })
+    .from(leads)
+    .leftJoin(brands, eq(leads.brandId, brands.id))
+    .leftJoin(locations, eq(leads.locationId, locations.id))
+    .leftJoin(appUsers, eq(leads.assigneeId, appUsers.id))
+    .leftJoin(products, eq(leads.productId, products.id))
+    .leftJoin(facebookPages, eq(leads.facebookPageId, facebookPages.facebookPageId))
     .where(and(eq(leads.id, id), ...scopeConditions(viewer)))
     .limit(1);
 
-  return rows.length ? toLead(rows[0]) : null;
+  if (!rows.length) return null;
+  const raw = rows[0]!;
+  const baseLead = toLead(raw);
+
+  let resolvedCampaign = baseLead.campaign;
+  let resolvedAdContent = baseLead.adContent;
+  let resolvedCostPerLead = baseLead.costPerLead;
+  let resolvedAdAccountId: string | null = null;
+
+  // Tra cứu chính xác theo ID chuẩn của Meta (`facebookAdId` / `facebookCampaignId`) từ `meta_ad_insights`
+  if (raw.facebookAdId || raw.facebookCampaignId) {
+    try {
+      if (raw.facebookAdId) {
+        const [adInsight] = await db
+          .select({
+            adAccountId: sql<string | null>`max(${metaAdInsights.adAccountId})`,
+            adName: sql<string | null>`max(${metaAdInsights.objectName})`,
+            campaignName: sql<string | null>`max(${metaAdInsights.campaignName})`,
+            totalSpend: sql<number>`coalesce(sum(${metaAdInsights.spend}), 0)::float8`,
+            totalLeads: sql<number>`coalesce(sum(${metaAdInsights.leads}), 0)::int`,
+          })
+          .from(metaAdInsights)
+          .where(and(eq(metaAdInsights.level, "ad"), eq(metaAdInsights.objectId, raw.facebookAdId)));
+
+        if (adInsight) {
+          resolvedAdAccountId = adInsight.adAccountId ?? null;
+          if (!resolvedCampaign && adInsight.campaignName) {
+            resolvedCampaign = adInsight.campaignName;
+          }
+          if (!resolvedAdContent && adInsight.adName) {
+            resolvedAdContent = adInsight.adName;
+          }
+          if (resolvedCostPerLead == null && adInsight.totalLeads > 0 && adInsight.totalSpend > 0) {
+            resolvedCostPerLead = Math.round(adInsight.totalSpend / adInsight.totalLeads);
+          }
+        }
+      }
+
+      if ((!resolvedAdAccountId || !resolvedCampaign) && raw.facebookCampaignId) {
+        const [campInsight] = await db
+          .select({
+            adAccountId: sql<string | null>`max(${metaAdInsights.adAccountId})`,
+            campaignName: sql<string | null>`max(${metaAdInsights.objectName})`,
+          })
+          .from(metaAdInsights)
+          .where(
+            and(
+              eq(metaAdInsights.level, "campaign"),
+              eq(metaAdInsights.objectId, raw.facebookCampaignId),
+            ),
+          );
+        if (campInsight) {
+          if (!resolvedAdAccountId && campInsight.adAccountId) {
+            resolvedAdAccountId = campInsight.adAccountId;
+          }
+          if (!resolvedCampaign && campInsight.campaignName) {
+            resolvedCampaign = campInsight.campaignName;
+          }
+        }
+      }
+    } catch {
+      // Không chặn mở chi tiết lead nếu bảng meta_ad_insights chưa đồng bộ.
+    }
+  }
+
+  return {
+    ...baseLead,
+    campaign: resolvedCampaign,
+    adContent: resolvedAdContent,
+    costPerLead: resolvedCostPerLead,
+    facebookPageName: raw.facebookPageName ?? null,
+    facebookAdId: raw.facebookAdId ?? null,
+    facebookCampaignId: raw.facebookCampaignId ?? null,
+    facebookAdAccountId: canOpenMarketingLinks(viewer.role) ? resolvedAdAccountId : null,
+    facebookFormId: raw.facebookFormId ?? null,
+  };
 }
 
 export async function getActivityLogs(leadId: string): Promise<ActivityLog[]> {

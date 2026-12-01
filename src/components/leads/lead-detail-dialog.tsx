@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   ArrowRightLeft,
   Check,
@@ -37,6 +38,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/providers/toast-provider";
 import { LeadCommentsSection } from "@/components/leads/lead-comments-section";
 import { useLeadComments } from "@/hooks/use-lead-comments";
+import { resolveLeadMarketingLinks } from "@/lib/facebook/ads-manager-url";
 import { normalizePhone, phoneKey, validatePhone } from "@/lib/leads/phone";
 import { DEFAULT_LEAD_CATALOG, type LeadCatalogOptions } from "@/lib/catalog";
 import {
@@ -182,6 +184,8 @@ interface LeadDetailDialogProps {
   /** Chỉ cho phép sửa tên & SĐT khi lead được tạo thủ công / import (`source === "MANUAL"`). */
   canEditProfile?: boolean;
   canAssign?: boolean;
+  /** Quyền mở liên kết sang màn Marketing nội bộ & Meta Ads Manager (`canOpenMarketingLinks`). */
+  canOpenMarketingLinks?: boolean;
   onPrev?: () => void;
   onNext?: () => void;
   onLogCall?: (kind: "CALL" | "MISSED_CALL", message: string) => Promise<boolean>;
@@ -210,6 +214,7 @@ function LeadDetailDialogBody({
   readOnly = false,
   canEditProfile,
   canAssign = true,
+  canOpenMarketingLinks = false,
   onPrev,
   onNext,
   onLogCall,
@@ -258,7 +263,18 @@ function LeadDetailDialogBody({
   } = useLeadComments(lead.id);
 
   const defKeys = new Set(attrFields.map((f) => f.key));
-  const leftoverAttrs = Object.entries(lead.attrs ?? {}).filter(([key]) => !defKeys.has(key));
+  const leftoverAttrs = Object.entries(lead.attrs ?? {}).filter(
+    ([key]) => !defKeys.has(key) && !key.startsWith("_"),
+  );
+  const marketingLinks = React.useMemo(
+    () => resolveLeadMarketingLinks(lead, { canOpenMarketingLinks }),
+    [lead, canOpenMarketingLinks],
+  );
+  const secondaryAdName =
+    lead.attrs?._ad_name?.trim() &&
+    lead.attrs._ad_name.trim() !== (lead.adContent ?? "").trim()
+      ? lead.attrs._ad_name.trim()
+      : null;
 
   const patch = (next: Partial<DraftState>) => {
     setDraft((d) => ({ ...d, ...next }));
@@ -1181,13 +1197,141 @@ function LeadDetailDialogBody({
                     </div>
 
                     <dl className="space-y-3 text-sm">
-                      <Row label="Chiến dịch" value={lead.campaign || "—"} />
-                      <Row label="Nội dung quảng cáo" value={lead.adContent || "—"} />
+                      {/* Chiến dịch */}
+                      {lead.campaign ? (
+                        <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                          <dt className="shrink-0 text-muted-foreground">Chiến dịch</dt>
+                          <dd className="min-w-0 sm:text-right">
+                            {marketingLinks.campaignCrmUrl ? (
+                              <Link
+                                href={marketingLinks.campaignCrmUrl}
+                                className="wrap-break-word font-medium text-primary underline-offset-2 hover:underline"
+                                title="Mở chiến dịch trong màn Marketing"
+                              >
+                                {lead.campaign}
+                              </Link>
+                            ) : (
+                              <span className="wrap-break-word font-medium text-slate-800" title={lead.campaign}>
+                                {lead.campaign}
+                              </span>
+                            )}
+                            {(marketingLinks.campaignCrmUrl || marketingLinks.campaignAdsManagerUrl) && (
+                              <div className="mt-1.5 flex flex-wrap gap-1.5 sm:justify-end">
+                                {marketingLinks.campaignCrmUrl && (
+                                  <Link
+                                    href={marketingLinks.campaignCrmUrl}
+                                    className="inline-flex touch-manipulation items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100"
+                                  >
+                                    <span>Thống kê chiến dịch</span>
+                                  </Link>
+                                )}
+                                {marketingLinks.campaignAdsManagerUrl && (
+                                  <a
+                                    href={marketingLinks.campaignAdsManagerUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex touch-manipulation items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 hover:text-blue-800"
+                                  >
+                                    <span>Ads Manager</span>
+                                    <ExternalLink className="size-3" />
+                                  </a>
+                                )}
+                              </div>
+                            )}
+                          </dd>
+                        </div>
+                      ) : (
+                        <Row label="Chiến dịch" value="—" />
+                      )}
+
+                      {/* Nội dung / Tiêu đề quảng cáo */}
+                      {lead.adContent ? (
+                        <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                          <dt className="shrink-0 text-muted-foreground">Nội dung quảng cáo</dt>
+                          <dd className="min-w-0 sm:text-right">
+                            <div className="wrap-break-word font-medium text-slate-800" title={lead.adContent}>
+                              {lead.adContent}
+                            </div>
+                            {secondaryAdName && (
+                              <div className="mt-0.5 wrap-break-word text-xs text-muted-foreground">
+                                Tên bài QC: {secondaryAdName}
+                              </div>
+                            )}
+                            {(marketingLinks.adPostUrl ||
+                              marketingLinks.adCrmUrl ||
+                              marketingLinks.adAdsManagerUrl) && (
+                              <div className="mt-1.5 flex flex-wrap gap-1.5 sm:justify-end">
+                                {marketingLinks.adPostUrl && (
+                                  <a
+                                    href={marketingLinks.adPostUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex touch-manipulation items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 hover:text-blue-800"
+                                  >
+                                    <span>Xem bài quảng cáo</span>
+                                    <ExternalLink className="size-3" />
+                                  </a>
+                                )}
+                                {marketingLinks.adCrmUrl && (
+                                  <Link
+                                    href={marketingLinks.adCrmUrl}
+                                    className="inline-flex touch-manipulation items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100"
+                                  >
+                                    <span>Thống kê QC</span>
+                                  </Link>
+                                )}
+                                {marketingLinks.adAdsManagerUrl && (
+                                  <a
+                                    href={marketingLinks.adAdsManagerUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex touch-manipulation items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 hover:text-blue-800"
+                                  >
+                                    <span>Ads Manager</span>
+                                    <ExternalLink className="size-3" />
+                                  </a>
+                                )}
+                              </div>
+                            )}
+                          </dd>
+                        </div>
+                      ) : (
+                        <Row label="Nội dung quảng cáo" value="—" />
+                      )}
+
                       <Row
                         label="Chi phí / lead"
                         value={lead.costPerLead != null ? `${lead.costPerLead.toLocaleString("vi-VN")} đ` : "—"}
                       />
-                      <Row label="Mã Page Facebook" value={lead.facebookPageId || "—"} />
+
+                      {/* Fanpage Facebook */}
+                      {lead.facebookPageId && marketingLinks.fanpageUrl ? (
+                        <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                          <dt className="shrink-0 text-muted-foreground">Fanpage Facebook</dt>
+                          <dd className="min-w-0 sm:text-right">
+                            <a
+                              href={marketingLinks.fanpageUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex touch-manipulation items-center gap-1 font-medium text-blue-700 underline-offset-2 hover:underline"
+                              title="Mở trang Fanpage Facebook"
+                            >
+                              <span className="wrap-break-word">
+                                {lead.facebookPageName || lead.facebookPageId}
+                              </span>
+                              <ExternalLink className="size-3.5 shrink-0" />
+                            </a>
+                            {lead.facebookPageName && (
+                              <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+                                ID: {lead.facebookPageId}
+                              </div>
+                            )}
+                          </dd>
+                        </div>
+                      ) : (
+                        <Row label="Fanpage Facebook" value="—" />
+                      )}
+
                       <Row label="Số lần liên hệ" value={String(draft.contactCount)} />
                       <Row
                         label="Lần liên hệ cuối"

@@ -16,7 +16,14 @@ import { ReportKpiCards } from "@/components/reports/report-kpi-cards";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLeadLogs } from "@/hooks/use-lead-logs";
-import { canAssignLead, canEditLead, canEditLeadProfile, type UserRole } from "@/lib/auth/roles";
+import {
+  canAssignLead,
+  canEditLead,
+  canEditLeadProfile,
+  canOpenMarketingLinks,
+  type UserRole,
+} from "@/lib/auth/roles";
+import { mergeLeadWithDetail } from "@/lib/leads/merge-detail";
 import { DEFAULT_LEAD_CATALOG, type LeadCatalogOptions } from "@/lib/catalog";
 import type { AttrFieldRow } from "@/lib/db/attr-fields-repo";
 import { countActiveFilters, EMPTY_FILTERS } from "@/lib/filters";
@@ -71,15 +78,14 @@ export function ReportsPage({
   const liveSelected = selectedLead
     ? (() => {
         const base = callList.find((lead) => lead.id === selectedLead.id) ?? selectedLead;
-        return detailLead && detailLead.id === base.id
-          ? { ...detailLead, ...base, attrs: detailLead.attrs }
-          : base;
+        return mergeLeadWithDetail(base, detailLead);
       })()
     : null;
   const leadEditable = (lead: Lead) => (editor ? canEditLead(editor, { assigneeId: lead.assigneeId }) : true);
   const leadProfileEditable = (lead: Lead) =>
     editor ? canEditLeadProfile(editor, lead) : lead.source === "MANUAL";
   const allowAssign = editor ? canAssignLead(editor.role) : true;
+  const allowMarketingLinks = editor ? canOpenMarketingLinks(editor.role) : true;
 
   const filterCount = countActiveFilters(filters);
 
@@ -299,6 +305,7 @@ export function ReportsPage({
         catalog={catalog}
         attrFields={attrFields}
         canAssign={allowAssign}
+        canOpenMarketingLinks={allowMarketingLinks}
         readOnly={liveSelected ? !leadEditable(liveSelected) : false}
         canEditProfile={liveSelected ? leadProfileEditable(liveSelected) : false}
         onSave={(patch, entries) =>
