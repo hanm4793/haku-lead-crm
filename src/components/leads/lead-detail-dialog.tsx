@@ -1084,8 +1084,8 @@ function LeadDetailDialogBody({
 
               {/* Field phụ do project cấu hình — trải rộng full-width theo lưới 3 cột để cân đối bố cục */}
               {attrFields.length > 0 && (
-                <fieldset disabled={readOnly} className="border-0 p-0">
-                  <div className="rounded-xl border border-border bg-slate-50/60 p-4">
+                <fieldset disabled={readOnly} className="min-w-0 border-0 p-0">
+                  <div className="min-w-0 rounded-xl border border-border bg-slate-50/60 p-4">
                     <div className="mb-3 flex items-center justify-between">
                       <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                         Thông tin bổ sung
@@ -1096,8 +1096,11 @@ function LeadDetailDialogBody({
                     </div>
                     <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
                       {attrFields.map((field) => (
-                        <div key={field.id} className="space-y-1">
-                          <Label className="text-[12.5px] text-muted-foreground">
+                        <div key={field.id} className="min-w-0 space-y-1">
+                          <Label
+                            className="block truncate text-[12.5px] text-muted-foreground"
+                            title={field.label}
+                          >
                             {field.label}
                             {field.required && <span className="text-rose-600"> *</span>}
                           </Label>
@@ -1132,10 +1135,10 @@ function LeadDetailDialogBody({
 
             {/* TAB 3: DỮ LIỆU FORM & MARKETING */}
             <TabsContent value="details" className="mt-0">
-              <fieldset disabled={readOnly} className="border-0 p-0">
+              <fieldset disabled={readOnly} className="min-w-0 border-0 p-0">
                 <div className="grid gap-4 lg:grid-cols-2 lg:gap-6">
                   {/* Cột 1: Câu hỏi & dữ liệu từ form khách điền */}
-                  <div className="rounded-xl border border-border bg-slate-50/60 p-4">
+                  <div className="min-w-0 rounded-xl border border-border bg-slate-50/60 p-4">
                     <div className="mb-3 flex items-center justify-between">
                       <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                         Dữ liệu từ Form / Tin nhắn / Bình luận
@@ -1152,7 +1155,7 @@ function LeadDetailDialogBody({
                         Không có câu trả lời nào chưa được cấu hình thành field phụ.
                       </p>
                     ) : (
-                      <dl className="space-y-2.5 text-sm">
+                      <dl className="divide-y divide-slate-200/60 text-sm">
                         {leftoverAttrs.map(([key, value]) => {
                           const trimmed = (value ?? "").trim();
                           const attrLabel = SYSTEM_ATTR_LABELS[key] ?? key;
@@ -1165,33 +1168,39 @@ function LeadDetailDialogBody({
                                 key === "link_inbox" ||
                                 /facebook\.com|fb\.com/i.test(trimmed));
                             return (
-                              <RowControl key={key} label={attrLabel}>
-                                <a
-                                  href={trimmed}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 hover:text-blue-800"
-                                >
-                                  <span>
-                                    {isFbComment
-                                      ? "Mở bình luận Facebook"
-                                      : isFbInbox
-                                        ? "Mở Inbox Facebook"
-                                        : "Mở liên kết"}
-                                  </span>
-                                  <ExternalLink className="size-3.5" />
-                                </a>
-                              </RowControl>
+                              <div key={key} className="py-2.5 first:pt-0 last:pb-0">
+                                <RowControl label={attrLabel}>
+                                  <a
+                                    href={trimmed}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 hover:text-blue-800"
+                                  >
+                                    <span>
+                                      {isFbComment
+                                        ? "Mở bình luận Facebook"
+                                        : isFbInbox
+                                          ? "Mở Inbox Facebook"
+                                          : "Mở liên kết"}
+                                    </span>
+                                    <ExternalLink className="size-3.5" />
+                                  </a>
+                                </RowControl>
+                              </div>
                             );
                           }
-                          return <Row key={key} label={attrLabel} value={value} />;
+                          return (
+                            <div key={key} className="py-2.5 first:pt-0 last:pb-0">
+                              <Row label={attrLabel} value={value} />
+                            </div>
+                          );
                         })}
                       </dl>
                     )}
                   </div>
 
                   {/* Cột 2: Thông tin chiến dịch & kỹ thuật */}
-                  <div className="rounded-xl border border-border bg-slate-50/60 p-4">
+                  <div className="min-w-0 rounded-xl border border-border bg-slate-50/60 p-4">
                     <div className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                       Chiến dịch & Thông số Marketing
                     </div>
@@ -1798,20 +1807,55 @@ function withCurrent(options: { value: string; label: string }[], current: strin
 }
 
 function Row({ label, value }: { label: string; value: string }) {
+  const safeValue = value ?? "";
+  const shouldStack =
+    label.length > 24 ||
+    label.length + safeValue.length > 42 ||
+    safeValue.includes("\n");
+
+  if (shouldStack) {
+    return (
+      <div className="min-w-0 space-y-1">
+        <dt className="block w-full truncate text-xs text-muted-foreground sm:text-[13px]" title={label}>
+          {label}
+        </dt>
+        <dd className="min-w-0 wrap-break-word font-medium text-slate-800" title={safeValue}>
+          {safeValue || "—"}
+        </dd>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex items-start justify-between gap-3">
-      <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 wrap-break-word text-right font-medium text-slate-800" title={value}>
-        {value}
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="max-w-[55%] min-w-0 truncate text-muted-foreground" title={label}>
+        {label}
+      </dt>
+      <dd className="min-w-0 wrap-break-word text-right font-medium text-slate-800" title={safeValue}>
+        {safeValue || "—"}
       </dd>
     </div>
   );
 }
 
 function RowControl({ label, children }: { label: string; children: React.ReactNode }) {
+  const longLabel = label.length > 24;
   return (
-    <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-      <dt className="shrink-0 text-xs text-muted-foreground sm:text-sm">{label}</dt>
+    <div
+      className={cn(
+        "flex min-w-0 flex-col gap-1",
+        !longLabel && "sm:flex-row sm:items-center sm:justify-between sm:gap-4",
+      )}
+    >
+      <dt
+        className={cn(
+          "min-w-0 truncate text-xs text-muted-foreground sm:text-sm",
+          longLabel ? "block w-full" : "sm:max-w-[50%]",
+        )}
+        title={label}
+      >
+        {label}
+      </dt>
       <dd className="min-w-0">{children}</dd>
     </div>
   );
