@@ -11,6 +11,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
@@ -661,3 +662,34 @@ export const pushNotificationLogs = pgTable(
 export const pushSubscriptionsRelations = relations(pushSubscriptions, ({ one }) => ({
   user: one(appUsers, { fields: [pushSubscriptions.userId], references: [appUsers.id] }),
 }));
+
+/**
+ * Lưu vết nguồn quảng cáo Click-to-Messenger theo cặp `(facebook_page_id, psid)`
+ * nhận từ Meta Webhook (`messages.referral`, `messaging_referrals`, `messaging_postbacks`).
+ * Giúp gắn chính xác Chiến dịch & Tiêu đề bài quảng cáo ngay cả khi khách nhắn SĐT ở tin nhắn sau.
+ */
+export const facebookMessengerReferrals = pgTable(
+  "facebook_messenger_referrals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    facebookPageId: text("facebook_page_id").notNull(),
+    psid: text("psid").notNull(),
+    adId: text("ad_id").notNull(),
+    adTitle: text("ad_title"),
+    postId: text("post_id"),
+    refParam: text("ref_param"),
+    campaignId: text("campaign_id"),
+    campaignName: text("campaign_name"),
+    resolvedAdContent: text("resolved_ad_content"),
+    postUrl: text("post_url"),
+    previewUrl: text("preview_url"),
+    customerName: text("customer_name"),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("fb_messenger_referrals_page_psid_uidx").on(table.facebookPageId, table.psid),
+    index("fb_messenger_referrals_page_idx").on(table.facebookPageId),
+    index("fb_messenger_referrals_ad_idx").on(table.adId),
+  ],
+);

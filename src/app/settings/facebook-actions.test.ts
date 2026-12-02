@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   getScopedViewer: vi.fn(),
   purgeSampleLeads: vi.fn(),
   revalidatePath: vi.fn(),
+  subscribeFacebookPagesWebhook: vi.fn(),
   syncFacebookInsights: vi.fn(),
   syncFacebookLeads: vi.fn(),
 }));
@@ -19,9 +20,13 @@ vi.mock("@/lib/facebook/sync-insights", () => ({
 vi.mock("@/lib/facebook/sync-leads", () => ({
   syncFacebookLeads: mocks.syncFacebookLeads,
 }));
+vi.mock("@/lib/facebook/webhook", () => ({
+  subscribeFacebookPagesWebhook: mocks.subscribeFacebookPagesWebhook,
+}));
 
 import {
   purgeSampleLeadsAction,
+  subscribeFacebookWebhookAction,
   syncFacebookInsightsAction,
   syncFacebookLeadsAction,
 } from "./facebook-actions";
@@ -105,5 +110,30 @@ describe("Facebook settings actions", () => {
     await expect(syncFacebookInsightsAction()).resolves.toEqual({ ok: true, result });
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/marketing");
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/settings");
+  });
+
+  it("enforces super-admin permission on subscribeFacebookWebhookAction", async () => {
+    mocks.getScopedViewer.mockResolvedValue({ role: "PARTNER_ADMIN" });
+    await expect(subscribeFacebookWebhookAction()).resolves.toEqual({
+      ok: false,
+      error: "Chỉ super admin mới quản lý kết nối Webhook Facebook.",
+    });
+    expect(mocks.subscribeFacebookPagesWebhook).not.toHaveBeenCalled();
+
+    mocks.getScopedViewer.mockResolvedValue({ role: "SUPER_ADMIN" });
+    const subResult = {
+      subscribed: 2,
+      total: 2,
+      subscribedPages: [
+        { pageId: "p1", pageName: "Thaco Hòa Bình" },
+        { pageId: "p2", pageName: "Mercedes An Du" },
+      ],
+      failed: [],
+    };
+    mocks.subscribeFacebookPagesWebhook.mockResolvedValue(subResult);
+    await expect(subscribeFacebookWebhookAction()).resolves.toEqual({
+      ok: true,
+      result: subResult,
+    });
   });
 });

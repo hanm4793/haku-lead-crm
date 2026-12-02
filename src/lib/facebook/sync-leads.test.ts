@@ -490,10 +490,12 @@ describe("syncFacebookLeads", () => {
         }),
       })),
       select: vi.fn(() => ({
-        from: vi.fn(() => ({
+        from: vi.fn((table: unknown) => ({
           where: vi.fn((clause: SQL) => {
             const compiled = dialect.sqlToQuery(clause);
-            compiledQueries.push(compiled);
+            if (table === leads) {
+              compiledQueries.push(compiled);
+            }
             const matched = storedLeads.find(
               (l) =>
                 compiled.params.includes(l.facebookLeadId) ||

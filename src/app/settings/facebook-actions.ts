@@ -3,13 +3,17 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { canManageSettings } from "@/lib/auth/roles";
+import { canManageFacebookWebhook, canManageSettings } from "@/lib/auth/roles";
 import { getScopedViewer } from "@/lib/auth/viewer";
 import {
   syncFacebookInsights,
   type SyncInsightsResult,
 } from "@/lib/facebook/sync-insights";
 import { syncFacebookLeads, type SyncLeadsResult } from "@/lib/facebook/sync-leads";
+import {
+  subscribeFacebookPagesWebhook,
+  type SubscribeWebhookPagesResult,
+} from "@/lib/facebook/webhook";
 
 export type SyncFacebookLeadsActionResult =
   | { ok: true; result: SyncLeadsResult }
@@ -21,6 +25,10 @@ export type SyncFacebookInsightsActionResult =
 
 export type PurgeSampleLeadsActionResult =
   | { ok: true; deleted: number }
+  | { ok: false; error: string };
+
+export type SubscribeFacebookWebhookActionResult =
+  | { ok: true; result: SubscribeWebhookPagesResult }
   | { ok: false; error: string };
 
 async function requireAdmin(): Promise<{ error: string } | { viewer: NonNullable<Awaited<ReturnType<typeof getScopedViewer>>> }> {
@@ -91,5 +99,29 @@ export async function purgeSampleLeadsAction(): Promise<PurgeSampleLeadsActionRe
     ok: false,
     error: "Tính năng xóa lead mẫu đã bị vô hiệu hóa để bảo vệ dữ liệu.",
   };
+}
+
+/** Đăng ký nhận sự kiện Messenger Webhook (`messages`, `messaging_referrals`) cho tất cả Fanpage đang bật. */
+export async function subscribeFacebookWebhookAction(input?: {
+  projectId?: string;
+}): Promise<SubscribeFacebookWebhookActionResult> {
+  const viewer = await getScopedViewer();
+  if (!viewer) return { ok: false, error: "Phiên đăng nhập đã hết hạn." };
+  if (!canManageFacebookWebhook(viewer.role)) {
+    return { ok: false, error: "Chỉ super admin mới quản lý kết nối Webhook Facebook." };
+  }
+  const projectId = parseScope(input);
+  if (projectId === null) return { ok: false, error: "Project không hợp lệ." };
+
+  try {
+    const result = await subscribeFacebookPagesWebhook({ projectId });
+    revalidateFacebookPages(projectId);
+    return { ok: true, result };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Đăng ký Webhook cho Fanpage thất bại.",
+    };
+  }
 }
 

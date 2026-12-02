@@ -1,7 +1,13 @@
 import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
-import { activityLogs, facebookPages, leads, metaSyncRuns } from "@/lib/db/schema";
+import {
+  activityLogs,
+  facebookMessengerReferrals,
+  facebookPages,
+  leads,
+  metaSyncRuns,
+} from "@/lib/db/schema";
 import { normalizePhone, phoneKey } from "@/lib/leads/phone";
 
 import { getFacebookConfig } from "./env";
@@ -554,6 +560,36 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
         );
         const conversations = convRes?.data ?? [];
 
+        const psidsInBatch = conversations
+          .flatMap((c) => c.participants?.data ?? [])
+          .map((p) => p.id?.trim())
+          .filter((id): id is string => Boolean(id && id !== pageId));
+
+        const referralsByPsid = new Map<
+          string,
+          typeof facebookMessengerReferrals.$inferSelect
+        >();
+        if (psidsInBatch.length > 0) {
+          try {
+            const refRows = await db
+              .select()
+              .from(facebookMessengerReferrals)
+              .where(
+                and(
+                  eq(facebookMessengerReferrals.facebookPageId, pageId),
+                  inArray(facebookMessengerReferrals.psid, [...new Set(psidsInBatch)]),
+                ),
+              );
+            if (Array.isArray(refRows)) {
+              for (const row of refRows) {
+                referralsByPsid.set(row.psid, row);
+              }
+            }
+          } catch {
+            // Không chặn luồng đồng bộ nếu chưa có dữ liệu referral.
+          }
+        }
+
         for (const conv of conversations) {
           const convUpdated = parseCreatedAt(conv.updated_time);
           if (cutoffMs !== null && convUpdated && convUpdated.getTime() < cutoffMs) {
@@ -561,6 +597,15 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
           }
           const mapped = mapFacebookConversationLead(conv, pageId);
           if (!mapped || !mapped.phone) continue;
+
+          const msgReferral = mapped.attrs.psid
+            ? referralsByPsid.get(mapped.attrs.psid) ?? null
+            : null;
+          if (msgReferral) {
+            if (msgReferral.postUrl) mapped.attrs._ad_post_url = msgReferral.postUrl;
+            if (msgReferral.previewUrl) mapped.attrs._ad_preview_url = msgReferral.previewUrl;
+            mapped.attrs._ad_creative_v1 = "1";
+          }
 
           await withPhoneLock(pageId, mapped.phone, async () => {
             try {
@@ -588,12 +633,26 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                     : undefined
                   : mapped.name || undefined;
 
+                const msgAdContent = msgReferral
+                  ? msgReferral.resolvedAdContent ?? msgReferral.adTitle ?? null
+                  : null;
+
                 await db
                   .update(leads)
                   .set({
                     ...(nextName ? { name: nextName } : {}),
                     ...(nextPhone ? { phone: nextPhone } : {}),
                     ...(nextCareNote !== undefined ? { careNote: nextCareNote } : {}),
+                    ...(!existing.campaign && msgReferral?.campaignName
+                      ? { campaign: msgReferral.campaignName }
+                      : {}),
+                    ...(!existing.adContent && msgAdContent ? { adContent: msgAdContent } : {}),
+                    ...(msgReferral?.adId && !isCrossChannel
+                      ? { facebookAdId: msgReferral.adId }
+                      : {}),
+                    ...(msgReferral?.campaignId && !isCrossChannel
+                      ? { facebookCampaignId: msgReferral.campaignId }
+                      : {}),
                     attrs: nextAttrs,
                     ...(projectId ? { projectId } : {}),
                     facebookPageId: pageId,
@@ -605,6 +664,10 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                 return;
               }
 
+              const msgAdContent = msgReferral
+                ? msgReferral.resolvedAdContent ?? msgReferral.adTitle ?? null
+                : null;
+
               const insertedId = await db.transaction(async (tx) => {
                 const [inserted] = await tx
                   .insert(leads)
@@ -615,6 +678,12 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                     channelDetail: "TIN_NHAN",
                     facebookLeadId: mapped.facebookLeadId,
                     facebookPageId: pageId,
+                    ...(msgReferral?.adId ? { facebookAdId: msgReferral.adId } : {}),
+                    ...(msgReferral?.campaignId
+                      ? { facebookCampaignId: msgReferral.campaignId }
+                      : {}),
+                    ...(msgReferral?.campaignName ? { campaign: msgReferral.campaignName } : {}),
+                    ...(msgAdContent ? { adContent: msgAdContent } : {}),
                     projectId,
                     ...(mapped.createdAt ? { createdAt: mapped.createdAt } : {}),
                     careNote: mapped.careNote ?? "",

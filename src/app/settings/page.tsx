@@ -10,7 +10,11 @@ import { estimateCostUsd, getModelId, getProvider, isAiConfigured, PROVIDERS } f
 import { canManageSettings, canManageUsers } from "@/lib/auth/roles";
 import { getScopedViewer, listUnlinkedUsers } from "@/lib/auth/viewer";
 import { isDatabaseConfigured } from "@/lib/db/client";
-import { getFacebookConfig, isFacebookTokenConfigured } from "@/lib/facebook/env";
+import {
+  getFacebookConfig,
+  getFacebookWebhookStatus,
+  isFacebookTokenConfigured,
+} from "@/lib/facebook/env";
 import { isSupabaseConfigured } from "@/lib/supabase/server";
 
 export const metadata = { title: "Cài đặt — SEMTOP Marketing CRM" };
@@ -44,6 +48,7 @@ export default async function Page() {
   const facebookConfig = getFacebookConfig();
   const tokenConfigured = isFacebookTokenConfigured();
   const insightsConfigured = Boolean(facebookConfig?.adAccountId);
+  const webhookStatus = getFacebookWebhookStatus();
   const isAdmin = canManageSettings(viewer.role);
 
   return (
@@ -164,6 +169,8 @@ export default async function Page() {
             <FacebookSyncPanel
               tokenConfigured={tokenConfigured}
               insightsConfigured={insightsConfigured}
+              webhookVerifyConfigured={webhookStatus.verifyTokenConfigured}
+              webhookSecretConfigured={webhookStatus.appSecretConfigured}
               dbConfigured={dbConfigured}
               isAdmin={isAdmin}
             />

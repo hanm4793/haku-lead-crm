@@ -34,6 +34,24 @@ export function isFacebookTokenConfigured(): boolean {
   return Boolean(nonEmpty(process.env.FACEBOOK_ACCESS_TOKEN));
 }
 
+export function getFacebookWebhookVerifyToken(): string | null {
+  return nonEmpty(process.env.FACEBOOK_WEBHOOK_VERIFY_TOKEN);
+}
+
+export function getFacebookAppSecret(): string | null {
+  return nonEmpty(process.env.FACEBOOK_APP_SECRET);
+}
+
+export function getFacebookWebhookStatus(): {
+  verifyTokenConfigured: boolean;
+  appSecretConfigured: boolean;
+} {
+  return {
+    verifyTokenConfigured: Boolean(getFacebookWebhookVerifyToken()),
+    appSecretConfigured: Boolean(getFacebookAppSecret()),
+  };
+}
+
 /**
  * Token bắt buộc. Page có thể nằm trong DB (`facebook_pages`) thay vì env —
  * khi đó `pageIds` từ env có thể rỗng.

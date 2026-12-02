@@ -16,6 +16,7 @@ import {
   canManageAudiences,
   canManageCatalogs,
   canManageCatalogsInProject,
+  canManageFacebookWebhook,
   canManageProjects,
   canManageSettings,
   canManageUsers,
@@ -85,6 +86,9 @@ describe("menu", () => {
     expect(canSyncFacebook("SUPER_ADMIN")).toBe(true);
     expect(canSyncFacebook("PARTNER_ADMIN")).toBe(false);
     expect(canSyncFacebook("STAFF")).toBe(false);
+    expect(canManageFacebookWebhook("SUPER_ADMIN")).toBe(true);
+    expect(canManageFacebookWebhook("PARTNER_ADMIN")).toBe(false);
+    expect(canManageFacebookWebhook("STAFF")).toBe(false);
   });
 
   it("settings catalog CRUD remains super-admin-only", () => {

@@ -5,7 +5,9 @@ import { supabaseAnonKey, supabaseUrl } from "@/lib/supabase/env";
 const PUBLIC_PATHS = [
   "/login",
   "/auth",
+  "/privacy",
   "/api/cron/",
+  "/api/webhooks/",
   "/manifest.webmanifest",
   "/manifest.json",
   "/sw.js",

@@ -141,6 +141,13 @@
       "when": 1793977200000,
       "tag": "0019_push_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796201000000,
+      "tag": "0020_messenger_ad_referrals",
+      "breakpoints": true
     }
   ]
 }

@@ -96,12 +96,8 @@ export function useLeadLogs(leadId: string | null) {
     if (!leadId) return;
 
     const force = reloadToken > 0;
-    if (!force) {
-      const cached = getFreshCached(leadId);
-      if (cached) {
-        setLoaded({ leadId, lead: cached.lead, logs: cached.logs, token: reloadToken });
-        return;
-      }
+    if (!force && getFreshCached(leadId)) {
+      return;
     }
 
     let cancelled = false;

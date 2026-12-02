@@ -50,6 +50,11 @@ export function canSyncFacebook(role: UserRole): boolean {
   return role === "SUPER_ADMIN";
 }
 
+/** Đăng ký Fanpage nhận sự kiện Facebook Messenger Webhook (`subscribed_apps`) — chỉ super admin. */
+export function canManageFacebookWebhook(role: UserRole): boolean {
+  return canManageSettings(role);
+}
+
 /** Thêm / sửa / tắt danh mục trên trang Cài đặt (legacy) — chỉ super admin. */
 export function canManageCatalogs(role: UserRole): boolean {
   return canManageSettings(role);
