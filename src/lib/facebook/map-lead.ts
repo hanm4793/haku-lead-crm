@@ -389,14 +389,33 @@ function isFacebookSystemNotice(text: string | null | undefined): boolean {
  */
 export function extractPhoneFromText(text: string | null | undefined): string | null {
   if (!text) return null;
-  const withoutUrls = text.replace(/https?:\/\/\S+/gi, " ");
+  const cleanedUnicode = text
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/[\u00A0\u202F]/g, " ")
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+
+  const withoutUrls = cleanedUnicode
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\(\s*\+?84\s*\)\s*\(?\s*0?\s*\)?/g, "+84 ")
+    .replace(/\+84\s*\(\s*0\s*\)/g, "+84 ");
+
   const normalizedInput = withoutUrls.replace(/(^|[\s:.,\-()[\]])[oO](?=\d)/g, "$10");
 
-  const vnRegex = /(?:^|[^\d+])((?:\+?84|0)(?:[\s.\-_]*\d){8,10})(?!\d)/g;
+  const vnRegex = /(?:^|[^\d+])((?:\+?84|0)(?:[\s.\-_/()]*\d){8,10})(?!\d)/g;
   let match: RegExpExecArray | null;
   while ((match = vnRegex.exec(normalizedInput)) !== null) {
     const normalized = normalizePhone(match[1]!);
     if (/^0[235789]\d{8,9}$/.test(normalized)) {
+      return normalized;
+    }
+  }
+
+  // Fallback an toàn cho SĐT di động VN 9 chữ số bị thiếu số 0 đầu khi đi ngay sau nhãn SĐT/Zalo/Liên hệ
+  const vnMissingZeroLabeled =
+    /(?:^|[^\p{L}\d])(?:sđt|sdt|số\s*điện\s*thoại|so\s*dien\s*thoai|số\s*đt|so\s*dt|phone|tel|zalo|liên\s*hệ|lien\s*he|lh)\s*[:.\-=]?\s*([35789](?:[\s.\-]*\d){8})(?!\d)/giu;
+  while ((match = vnMissingZeroLabeled.exec(withoutUrls)) !== null) {
+    const normalized = normalizePhone(match[1]!);
+    if (/^0[35789]\d{8}$/.test(normalized)) {
       return normalized;
     }
   }
@@ -461,7 +480,13 @@ export type FacebookConversationNode = {
   updated_time?: string;
   link?: string;
   participants?: { data?: Array<{ id?: string; name?: string; email?: string }> };
-  messages?: { data?: FacebookConversationMessage[] };
+  messages?: {
+    data?: FacebookConversationMessage[];
+    paging?: {
+      cursors?: { before?: string; after?: string };
+      next?: string;
+    };
+  };
 };
 
 export type MappedMessengerLead = {
@@ -501,9 +526,13 @@ export function mapFacebookConversationLead(
   }
 
   let extractedPhone: string | null = null;
+  let phoneMessage: FacebookConversationMessage | null = null;
   for (const m of customerMessages) {
     extractedPhone = extractPhoneFromText(m.message);
-    if (extractedPhone) break;
+    if (extractedPhone) {
+      phoneMessage = m;
+      break;
+    }
   }
 
   const customerName =
@@ -518,10 +547,31 @@ export function mapFacebookConversationLead(
   const messagesForSummary =
     realCustomerMessages.length > 0 ? realCustomerMessages : customerMessages;
 
-  // Lấy tối đa 5 tin nhắn gần nhất của khách để đưa vào ghi chú / attrs
-  const recentCustomerTexts = messagesForSummary
-    .slice(0, 5)
-    .reverse()
+  // Lấy tối đa 5 tin nhắn gần nhất của khách; nếu tin nhắn chứa SĐT nằm sâu hơn top 5 (khách cũ nhắn lại / Page CSKH),
+  // ghép thêm cụm tin quanh SĐT (địa chỉ / đơn đặt) để Sale nắm ngay ngữ cảnh.
+  const phoneMsgIdx = phoneMessage
+    ? messagesForSummary.findIndex((m) => m.id === phoneMessage.id)
+    : -1;
+  let pickedSummaryMessages: FacebookConversationMessage[];
+  if (phoneMsgIdx >= 5) {
+    const aroundPhone = [
+      messagesForSummary[phoneMsgIdx + 1],
+      messagesForSummary[phoneMsgIdx],
+      messagesForSummary[phoneMsgIdx - 1],
+    ].filter((m): m is FacebookConversationMessage => Boolean(m));
+    const latestFew = messagesForSummary.slice(0, 2).reverse();
+    const seenIds = new Set<string>();
+    pickedSummaryMessages = [...aroundPhone, ...latestFew].filter((m) => {
+      if (!m.id) return true;
+      if (seenIds.has(m.id)) return false;
+      seenIds.add(m.id);
+      return true;
+    });
+  } else {
+    pickedSummaryMessages = messagesForSummary.slice(0, 5).reverse();
+  }
+
+  const recentCustomerTexts = pickedSummaryMessages
     .map((m) => (m.message ?? "").trim())
     .filter(Boolean);
 
@@ -540,9 +590,11 @@ export function mapFacebookConversationLead(
     attrs.psid = customer.id;
   }
 
-  const earliestMsgTime =
-    customerMessages[customerMessages.length - 1]?.created_time ?? conv.updated_time;
-  const parsedDate = earliestMsgTime ? new Date(earliestMsgTime) : undefined;
+  const leadTimestamp =
+    phoneMessage?.created_time ??
+    customerMessages[customerMessages.length - 1]?.created_time ??
+    conv.updated_time;
+  const parsedDate = leadTimestamp ? new Date(leadTimestamp) : undefined;
   const createdAt =
     parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : undefined;
 

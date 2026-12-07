@@ -17,6 +17,7 @@ Super admin bỏ qua danh sách fanpage. Partner admin dùng fanpage được g�
 | Tài khoản | Có | Có. Chỉ nhân viên của mình | Không, chuyển về Lead |
 | Cài đặt và đồng bộ Facebook | Có | Không | Không |
 | Tự động đồng bộ dữ liệu Facebook (`/api/cron/facebook-sync`, `canSyncFacebook`) | Có (hoặc `CRON_SECRET`) | Không, API trả 403 | Không, API trả 403 |
+| Quét vét lịch sử hộp thư tin nhắn cũ trên Fanpage theo đợt (`backfillFacebookMessagesBatchAction`, `canBackfillFacebookMessages`) | Có | Không | Không |
 | Đăng ký Fanpage nhận Facebook Messenger Webhook (`subscribeFacebookWebhookAction`, `canManageFacebookWebhook`; cổng `/api/webhooks/facebook` xác thực `FACEBOOK_WEBHOOK_VERIFY_TOKEN` & `X-Hub-Signature-256`) | Có | Không | Không |
 | Cron bắn nhắc lịch hẹn & bản tin Push hàng ngày (`/api/cron/push-reminders`, `canTriggerPushCron`) | Có (hoặc `CRON_SECRET`) | Không, API trả 403 | Không, API trả 403 |
 | Bật / tắt nhận PWA Push Notification trên thiết bị (`/api/push/subscription`, `canUsePushNotifications`) | Có | Có | Có |

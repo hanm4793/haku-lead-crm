@@ -9,7 +9,13 @@ import { getDb, isDatabaseConfigured } from "@/lib/db/client";
 import { metaSyncRuns } from "@/lib/db/schema";
 import { getFacebookConfig, isFacebookTokenConfigured } from "@/lib/facebook/env";
 import { syncFacebookInsights, type SyncInsightsResult } from "@/lib/facebook/sync-insights";
-import { purgeLeadsWithoutPhone, syncFacebookLeads, type SyncLeadsResult } from "@/lib/facebook/sync-leads";
+import {
+  autoContinuePendingMessengerBackfills,
+  purgeLeadsWithoutPhone,
+  syncFacebookLeads,
+  type BackfillMessagesBatchResult,
+  type SyncLeadsResult,
+} from "@/lib/facebook/sync-leads";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -163,6 +169,8 @@ async function handleSync(request: NextRequest) {
     }
   }
 
+  let backfillOutcome: BackfillMessagesBatchResult | null = null;
+
   if (shouldRunLeads) {
     if (!tokenOk) {
       leadsOutcome = { status: "skipped", reason: "missing_token" };
@@ -179,6 +187,10 @@ async function handleSync(request: NextRequest) {
         try {
           const result = await syncFacebookLeads(force ? undefined : { recentDays: 3 });
           leadsOutcome = { status: "synced", result };
+          backfillOutcome = await autoContinuePendingMessengerBackfills({
+            maxPages: 3,
+            pagesPerStep: 2,
+          }).catch(() => null);
           didSyncAny = true;
         } catch (err) {
           leadsOutcome = {
@@ -202,6 +214,7 @@ async function handleSync(request: NextRequest) {
     didSyncAny,
     syncedAt: new Date().toISOString(),
     leads: leadsOutcome,
+    backfill: backfillOutcome,
     insights: insightsOutcome,
   });
 }

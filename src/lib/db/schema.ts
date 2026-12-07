@@ -372,6 +372,10 @@ export const facebookPages = pgTable(
     name: text("name"),
     projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
     active: boolean("active").notNull().default(true),
+    /** Con trỏ `after` đang quét dở lịch sử hộp thư Messenger (Cron tự quét tiếp từng đợt cho tới khi hết). */
+    messengerBackfillCursor: text("messenger_backfill_cursor"),
+    /** Thời điểm đã quét vét xong 100% lịch sử hộp thư cũ của Fanpage (`null` = Fanpage mới thêm cần quét vét). */
+    messengerBackfilledAt: timestamp("messenger_backfilled_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

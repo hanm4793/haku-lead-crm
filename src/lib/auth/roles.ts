@@ -50,6 +50,11 @@ export function canSyncFacebook(role: UserRole): boolean {
   return role === "SUPER_ADMIN";
 }
 
+/** Quét vét lịch sử hộp thư tin nhắn cũ trên Fanpage theo từng đợt — chỉ super admin. */
+export function canBackfillFacebookMessages(role: UserRole): boolean {
+  return canSyncFacebook(role);
+}
+
 /** Đăng ký Fanpage nhận sự kiện Facebook Messenger Webhook (`subscribed_apps`) — chỉ super admin. */
 export function canManageFacebookWebhook(role: UserRole): boolean {
   return canManageSettings(role);

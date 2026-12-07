@@ -5,6 +5,7 @@ import { scopeConditions } from "@/lib/db/leads-repo";
 import {
   assertCanManageAccount,
   canAssignLead,
+  canBackfillFacebookMessages,
   canCommentLead,
   canCreateLead,
   canEditLead,
@@ -86,6 +87,9 @@ describe("menu", () => {
     expect(canSyncFacebook("SUPER_ADMIN")).toBe(true);
     expect(canSyncFacebook("PARTNER_ADMIN")).toBe(false);
     expect(canSyncFacebook("STAFF")).toBe(false);
+    expect(canBackfillFacebookMessages("SUPER_ADMIN")).toBe(true);
+    expect(canBackfillFacebookMessages("PARTNER_ADMIN")).toBe(false);
+    expect(canBackfillFacebookMessages("STAFF")).toBe(false);
     expect(canManageFacebookWebhook("SUPER_ADMIN")).toBe(true);
     expect(canManageFacebookWebhook("PARTNER_ADMIN")).toBe(false);
     expect(canManageFacebookWebhook("STAFF")).toBe(false);

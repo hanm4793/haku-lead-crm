@@ -31,7 +31,7 @@ vi.mock("./graph-client", async (importOriginal) => {
   return { ...original, graphGet: mocks.graphGet, graphGetAllData: mocks.graphGetAllData };
 });
 
-import { syncFacebookLeads } from "./sync-leads";
+import { backfillFacebookMessagesBatch, syncFacebookLeads } from "./sync-leads";
 
 function createDb(
   existingRows: Array<string | Record<string, unknown>> = [],
@@ -649,6 +649,206 @@ describe("syncFacebookLeads", () => {
           _ad_name: "Ad_01_Copy",
           _ad_post_url: "https://www.facebook.com/102838068749392/posts/1169343658767868",
         },
+      }),
+      inTransaction: true,
+    });
+  });
+
+  it("fetches deeper thread messages when initial 25 messages have no phone (e.g. Page broadcast pushed phone to #38)", async () => {
+    const { db, inserted } = createDb();
+    mocks.getDb.mockReturnValue(db);
+    mocks.graphGetAllData.mockResolvedValueOnce([]);
+
+    const top25NoPhone = Array.from({ length: 25 }, (_, i) => ({
+      id: `m_top_${i + 1}`,
+      message: i % 2 === 0 ? "Tin nhắn CSKH giới thiệu quà Tết" : "Bọc kĩ giúp chị nhé",
+      created_time: "2026-12-03T07:57:00+0000",
+      from: i % 2 === 0 ? { id: "page-1", name: "Leea Gourmet" } : { id: "cust-linh", name: "My Linh" },
+    }));
+
+    mocks.graphGet.mockImplementation(async (path: string) => {
+      if (path === "/page-1/conversations") {
+        return {
+          data: [
+            {
+              id: "t_3380034428832302",
+              updated_time: "2026-12-03T07:57:59+0000",
+              participants: {
+                data: [
+                  { id: "page-1", name: "Leea Gourmet" },
+                  { id: "cust-linh", name: "My Linh" },
+                ],
+              },
+              messages: {
+                data: top25NoPhone,
+                paging: { cursors: { after: "cursor_after_25" } },
+              },
+            },
+          ],
+        };
+      }
+      if (path === "/t_3380034428832302/messages") {
+        return {
+          data: [
+            {
+              id: "m_37",
+              message: "4 Dã Tượng, Cửa Nam, Hà Nội",
+              created_time: "2026-02-09T03:16:54+0000",
+              from: { id: "cust-linh", name: "My Linh" },
+            },
+            {
+              id: "m_38",
+              message: "Linh: 0981791295",
+              created_time: "2026-02-09T03:16:41+0000",
+              from: { id: "cust-linh", name: "My Linh" },
+            },
+          ],
+        };
+      }
+      return { data: [] };
+    });
+
+    const res = await syncFacebookLeads();
+
+    expect(res).toMatchObject({
+      imported: 1,
+      errors: 0,
+      byChannel: { form: 0, message: 1, comment: 0 },
+    });
+    expect(inserted).toContainEqual({
+      table: leads,
+      values: expect.objectContaining({
+        facebookLeadId: "msg_t_3380034428832302",
+        name: "My Linh",
+        phone: "0981791295",
+        channelDetail: "TIN_NHAN",
+      }),
+      inTransaction: true,
+    });
+  });
+
+  it("paginates historical inbox conversations in chunks via backfillFacebookMessagesBatch", async () => {
+    const { db, inserted } = createDb();
+    mocks.getDb.mockReturnValue(db);
+
+    mocks.graphGet
+      .mockResolvedValueOnce({
+        data: [
+          {
+            id: "t_hist_1",
+            updated_time: "2026-09-21T13:15:56+0000",
+            participants: { data: [{ id: "page-1" }, { id: "psid-nam", name: "Lê Tuấn Nam" }] },
+            messages: {
+              data: [
+                {
+                  id: "m_nam_1",
+                  message: "Toà T3 Sun Ancora Lương Yên\nCô Tuyến 0358253477",
+                  created_time: "2025-09-21T13:15:56+0000",
+                  from: { id: "psid-nam", name: "Lê Tuấn Nam" },
+                },
+              ],
+            },
+          },
+        ],
+        paging: { cursors: { after: "cursor_page_2" } },
+      })
+      .mockResolvedValueOnce({
+        data: [
+          {
+            id: "t_hist_2",
+            updated_time: "2026-02-05T08:00:00+0000",
+            participants: { data: [{ id: "page-1" }, { id: "psid-tet", name: "Khách Tết" }] },
+            messages: {
+              data: [
+                {
+                  id: "m_tet_1",
+                  message: "Ship 10 hộp quà Tết về 0912888999",
+                  created_time: "2026-02-05T08:00:00+0000",
+                  from: { id: "psid-tet", name: "Khách Tết" },
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+    const batch1 = await backfillFacebookMessagesBatch({ pagesPerStep: 1 });
+    expect(batch1).toMatchObject({
+      imported: 1,
+      scannedConversations: 1,
+      nextCursors: { "page-1": "cursor_page_2" },
+      done: false,
+    });
+
+    const batch2 = await backfillFacebookMessagesBatch({
+      pagesPerStep: 1,
+      cursors: batch1.nextCursors,
+      runId: batch1.runId,
+    });
+    expect(batch2).toMatchObject({
+      imported: 1,
+      scannedConversations: 1,
+      nextCursors: { "page-1": null },
+      done: true,
+    });
+
+    const leadRows = inserted.filter((row) => row.table === leads);
+    expect(leadRows.map((r) => r.values.phone)).toEqual(["0358253477", "0912888999"]);
+  });
+
+  it("isolates Messenger permission errors per Fanpage so one restricted page never blocks other pages", async () => {
+    const { db, inserted } = createDb();
+    mocks.getDb.mockReturnValue(db);
+    mocks.resolveActiveFacebookPageIds.mockResolvedValue(["page-no-msg", "page-ok"]);
+    mocks.resolvePageAccessTokens.mockResolvedValue(
+      new Map([
+        ["page-no-msg", { token: "tok-1", name: "Page Restricted" }],
+        ["page-ok", { token: "tok-2", name: "Page OK" }],
+      ]),
+    );
+    mocks.graphGetAllData.mockResolvedValue([]);
+
+    mocks.graphGet.mockImplementation(async (path: string) => {
+      if (path === "/page-no-msg/conversations") {
+        throw new FacebookGraphError("(#200) Requires pages_messaging permission", 403, 200);
+      }
+      if (path === "/page-ok/conversations") {
+        return {
+          data: [
+            {
+              id: "t_ok_1",
+              updated_time: "2026-12-06T10:00:00+0000",
+              participants: { data: [{ id: "page-ok" }, { id: "u_ok", name: "Anh Hùng" }] },
+              messages: {
+                data: [
+                  {
+                    id: "m_ok",
+                    message: "Báo giá xe giúp anh 0903456789",
+                    created_time: "2026-12-06T10:00:00+0000",
+                    from: { id: "u_ok", name: "Anh Hùng" },
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      }
+      return { data: [] };
+    });
+
+    const res = await syncFacebookLeads();
+
+    expect(res).toMatchObject({
+      imported: 1,
+      errors: 0,
+      byChannel: { form: 0, message: 1, comment: 0 },
+    });
+    expect(res.warnings?.[0]).toContain("Page Restricted");
+    expect(inserted).toContainEqual({
+      table: leads,
+      values: expect.objectContaining({
+        facebookPageId: "page-ok",
+        phone: "0903456789",
       }),
       inTransaction: true,
     });

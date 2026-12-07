@@ -30,6 +30,7 @@ import { isFacebookTokenConfigured } from "@/lib/facebook/env";
 import { loadLastProjectSync } from "@/lib/facebook/last-sync";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 const EMPTY_CATALOG: CatalogSnapshot = { brands: [], products: [], locations: [] };
 

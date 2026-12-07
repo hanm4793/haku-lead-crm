@@ -19,6 +19,7 @@ import { isSupabaseConfigured } from "@/lib/supabase/server";
 
 export const metadata = { title: "Cài đặt — SEMTOP Marketing CRM" };
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 const AI_ROADMAP = [
   { phase: "Đang có", items: ["AI Chat", "Export thông minh từ mô tả bằng lời"] },

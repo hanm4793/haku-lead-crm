@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  backfillFacebookMessagesBatch: vi.fn(),
   getScopedViewer: vi.fn(),
   purgeSampleLeads: vi.fn(),
   revalidatePath: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("@/lib/facebook/sync-insights", () => ({
   syncFacebookInsights: mocks.syncFacebookInsights,
 }));
 vi.mock("@/lib/facebook/sync-leads", () => ({
+  backfillFacebookMessagesBatch: mocks.backfillFacebookMessagesBatch,
   syncFacebookLeads: mocks.syncFacebookLeads,
 }));
 vi.mock("@/lib/facebook/webhook", () => ({
@@ -25,6 +27,7 @@ vi.mock("@/lib/facebook/webhook", () => ({
 }));
 
 import {
+  backfillFacebookMessagesBatchAction,
   purgeSampleLeadsAction,
   subscribeFacebookWebhookAction,
   syncFacebookInsightsAction,
@@ -135,5 +138,34 @@ describe("Facebook settings actions", () => {
       ok: true,
       result: subResult,
     });
+  });
+
+  it("enforces super-admin permission on backfillFacebookMessagesBatchAction", async () => {
+    mocks.getScopedViewer.mockResolvedValue({ role: "PARTNER_ADMIN" });
+    await expect(backfillFacebookMessagesBatchAction()).resolves.toEqual({
+      ok: false,
+      error: "Chỉ super admin mới quét được lịch sử hộp thư Facebook.",
+    });
+    expect(mocks.backfillFacebookMessagesBatch).not.toHaveBeenCalled();
+
+    mocks.getScopedViewer.mockResolvedValue({ role: "SUPER_ADMIN" });
+    const batchResult = {
+      runId: "run-bf-1",
+      imported: 4,
+      updated: 2,
+      errors: 0,
+      scannedConversations: 150,
+      nextCursors: { p1: null },
+      oldestUpdatedAt: "2026-02-09T03:16:41.000Z",
+      done: true,
+      warnings: [],
+      errorDetails: [],
+    };
+    mocks.backfillFacebookMessagesBatch.mockResolvedValue(batchResult);
+    await expect(backfillFacebookMessagesBatchAction({ pagesPerStep: 3 })).resolves.toEqual({
+      ok: true,
+      result: batchResult,
+    });
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/leads");
   });
 });

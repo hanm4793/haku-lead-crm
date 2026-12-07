@@ -123,6 +123,10 @@ describe("extractPhoneFromText", () => {
     expect(extractPhoneFromText("Anh gọi số 0912 345 678 giúp em")).toBe("0912345678");
     expect(extractPhoneFromText("SĐT mình: +84987654321 nhé")).toBe("0987654321");
     expect(extractPhoneFromText("Liên hệ o904.111.222")).toBe("0904111222");
+    expect(extractPhoneFromText("Copy danh bạ iOS: \u202a+84 912 345 678\u202c")).toBe("0912345678");
+    expect(extractPhoneFromText("Gọi (+84) 988-123-456 hoặc (0912) 345/678")).toBe("0988123456");
+    expect(extractPhoneFromText("Zalo: 977 888 999")).toBe("0977888999");
+    expect(extractPhoneFromText("STK: 345807510 TPBank")).toBeNull();
     expect(extractPhoneFromText("Không có số điện thoại")).toBeNull();
   });
 
@@ -241,6 +245,40 @@ describe("mapFacebookConversationLead", () => {
 
     expect(lead?.phone).toBe("0965362111");
     expect(lead?.isOnlyFormEcho).toBe(true);
+  });
+
+  it("preserves phone and address context when customer sent >5 follow-up messages after giving phone", () => {
+    const lead = mapFacebookConversationLead(
+      {
+        id: "t_3380034428832302",
+        updated_time: "2026-12-03T07:57:59+0000",
+        participants: {
+          data: [
+            { id: "103186856112645", name: "Leea Gourmet" },
+            { id: "u_mylinh", name: "My Linh" },
+          ],
+        },
+        messages: {
+          data: [
+            { id: "m_1", message: "Ship 150K là bên e thuê ngoài à", created_time: "2026-02-09T04:02:02+0000", from: { id: "u_mylinh", name: "My Linh" } },
+            { id: "m_2", message: "Thế thì trước 2h30 cho c nhé", created_time: "2026-02-09T04:01:48+0000", from: { id: "u_mylinh", name: "My Linh" } },
+            { id: "m_3", message: "À ship luôn buổi trưa trước 2h nhé", created_time: "2026-02-09T03:56:37+0000", from: { id: "u_mylinh", name: "My Linh" } },
+            { id: "m_4", message: "Bọc kĩ giúp c tránh mưa nhé", created_time: "2026-02-09T03:30:21+0000", from: { id: "u_mylinh", name: "My Linh" } },
+            { id: "m_5", message: "Trong chiều cho c trc 15h nhé", created_time: "2026-02-09T03:27:05+0000", from: { id: "u_mylinh", name: "My Linh" } },
+            { id: "m_6", message: "Oke đợi c xíu nha", created_time: "2026-02-09T03:18:58+0000", from: { id: "u_mylinh", name: "My Linh" } },
+            { id: "m_7", message: "4 Dã Tượng, Cửa Nam, Hà Nội", created_time: "2026-02-09T03:16:54+0000", from: { id: "u_mylinh", name: "My Linh" } },
+            { id: "m_8", message: "Linh: 0981791295", created_time: "2026-02-09T03:16:41+0000", from: { id: "u_mylinh", name: "My Linh" } },
+            { id: "m_9", message: "Okie ship cho c nhé", created_time: "2026-02-09T03:16:35+0000", from: { id: "u_mylinh", name: "My Linh" } },
+          ],
+        },
+      },
+      "103186856112645",
+    );
+
+    expect(lead?.phone).toBe("0981791295");
+    expect(lead?.createdAt?.toISOString()).toBe("2026-02-09T03:16:41.000Z");
+    expect(lead?.attrs.noi_dung_tin_nhan).toContain("Linh: 0981791295");
+    expect(lead?.attrs.noi_dung_tin_nhan).toContain("4 Dã Tượng, Cửa Nam, Hà Nội");
   });
 });
 

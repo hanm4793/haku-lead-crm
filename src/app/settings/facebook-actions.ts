@@ -3,13 +3,22 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { canManageFacebookWebhook, canManageSettings } from "@/lib/auth/roles";
+import {
+  canBackfillFacebookMessages,
+  canManageFacebookWebhook,
+  canManageSettings,
+} from "@/lib/auth/roles";
 import { getScopedViewer } from "@/lib/auth/viewer";
 import {
   syncFacebookInsights,
   type SyncInsightsResult,
 } from "@/lib/facebook/sync-insights";
-import { syncFacebookLeads, type SyncLeadsResult } from "@/lib/facebook/sync-leads";
+import {
+  backfillFacebookMessagesBatch,
+  syncFacebookLeads,
+  type BackfillMessagesBatchResult,
+  type SyncLeadsResult,
+} from "@/lib/facebook/sync-leads";
 import {
   subscribeFacebookPagesWebhook,
   type SubscribeWebhookPagesResult,
@@ -121,6 +130,53 @@ export async function subscribeFacebookWebhookAction(input?: {
     return {
       ok: false,
       error: error instanceof Error ? error.message : "Đăng ký Webhook cho Fanpage thất bại.",
+    };
+  }
+}
+
+export type BackfillFacebookMessagesActionResult =
+  | { ok: true; result: BackfillMessagesBatchResult }
+  | { ok: false; error: string };
+
+const backfillInputSchema = z
+  .object({
+    projectId: z.string().uuid().optional(),
+    cursors: z.record(z.string(), z.string().nullable()).optional(),
+    pagesPerStep: z.number().int().min(1).max(6).optional(),
+    sinceDays: z.number().int().min(1).max(3650).nullable().optional(),
+    runId: z.string().uuid().optional(),
+  })
+  .optional();
+
+/** Quét vét lịch sử hộp thư tin nhắn cũ trên Fanpage theo từng đợt an toàn (không timeout). */
+export async function backfillFacebookMessagesBatchAction(input?: {
+  projectId?: string;
+  cursors?: Record<string, string | null>;
+  pagesPerStep?: number;
+  sinceDays?: number | null;
+  runId?: string;
+}): Promise<BackfillFacebookMessagesActionResult> {
+  const viewer = await getScopedViewer();
+  if (!viewer) return { ok: false, error: "Phiên đăng nhập đã hết hạn." };
+  if (!canBackfillFacebookMessages(viewer.role)) {
+    return { ok: false, error: "Chỉ super admin mới quét được lịch sử hộp thư Facebook." };
+  }
+
+  const parsed = backfillInputSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: "Tham số quét lịch sử không hợp lệ." };
+  }
+
+  try {
+    const result = await backfillFacebookMessagesBatch(parsed.data);
+    if (result.done || result.imported > 0) {
+      revalidateFacebookPages(parsed.data?.projectId);
+    }
+    return { ok: true, result };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Quét lịch sử hộp thư thất bại.",
     };
   }
 }

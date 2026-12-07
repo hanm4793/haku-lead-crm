@@ -13,6 +13,7 @@ import {
   updateFacebookPageName,
 } from "@/lib/db/facebook-pages-repo";
 import { listAccessiblePages } from "@/lib/facebook/page-tokens";
+import { subscribeFacebookPagesWebhook } from "@/lib/facebook/webhook";
 import {
   assignFacebookPageToProject,
   assignPartnerAndStaffToProject,
@@ -278,6 +279,8 @@ export async function addPagesToProjectAction(input: {
     for (const id of wanted) {
       await addFacebookPage(id, accessible.get(id)?.name ?? known.get(id)?.name ?? null, projectId.data);
     }
+    // Tự động đăng ký nhận sự kiện Messenger Webhook tức thì cho các Fanpage vừa thêm
+    await subscribeFacebookPagesWebhook({ pageIds: wanted }).catch(() => undefined);
     revalidateAll();
     revalidatePath(`/projects/${projectId.data}`);
     return { ok: true };
@@ -321,7 +324,10 @@ export async function setProjectPageActiveAction(input: {
   const parsed = setActiveSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "Dữ liệu fanpage không hợp lệ." };
   try {
-    await setFacebookPageActive(parsed.data.id, parsed.data.active);
+    const updated = await setFacebookPageActive(parsed.data.id, parsed.data.active);
+    if (updated.active) {
+      await subscribeFacebookPagesWebhook({ pageIds: [updated.facebookPageId] }).catch(() => undefined);
+    }
     revalidateAll();
     return { ok: true };
   } catch (error) {

@@ -612,8 +612,12 @@ export async function processFacebookWebhookPayload(
  */
 export async function subscribeFacebookPagesWebhook(options?: {
   projectId?: string;
+  pageIds?: string[];
 }): Promise<SubscribeWebhookPagesResult> {
-  const pageIds = await resolveActiveFacebookPageIds(options?.projectId);
+  const pageIds =
+    options?.pageIds && options.pageIds.length > 0
+      ? [...new Set(options.pageIds.map((id) => id.trim()).filter(Boolean))]
+      : await resolveActiveFacebookPageIds(options?.projectId);
   if (pageIds.length === 0) {
     throw new Error("Chưa có Fanpage nào đang bật để đăng ký nhận Webhook.");
   }

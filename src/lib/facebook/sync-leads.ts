@@ -24,10 +24,12 @@ import {
   type AdCreative,
 } from "./ad-page";
 import {
+  extractPhoneFromText,
   mapFacebookCommentLead,
   mapFacebookConversationLead,
   mapFacebookLeadFields,
   type FacebookCommentNode,
+  type FacebookConversationMessage,
   type FacebookConversationNode,
   type FacebookFieldDatum,
 } from "./map-lead";
@@ -47,6 +49,33 @@ export interface SyncLeadsResult {
     comment: number;
   };
   warnings?: string[];
+}
+
+export interface BackfillMessagesBatchInput {
+  projectId?: string;
+  /** Danh sách `facebookPageId` cụ thể cần quét (tùy chọn; mặc định lấy toàn bộ page đang bật trong phạm vi). */
+  pageIds?: string[];
+  /** Con trỏ `after` của từng `pageId`. Truyền `{}` ở đợt đầu; `null` = Fanpage đó đã quét xong toàn bộ lịch sử. */
+  cursors?: Record<string, string | null>;
+  /** Số trang hội thoại (50 inbox/trang) quét mỗi Fanpage trong 1 đợt. Mặc định 1 (50 inbox/trang/đợt). */
+  pagesPerStep?: number;
+  /** Giới hạn lùi về quá khứ bao nhiêu ngày (`null`/`undefined` = quét toàn bộ lịch sử hộp thư). */
+  sinceDays?: number | null;
+  /** Gắn cùng `runId` qua các đợt để gom log vào 1 bản ghi `metaSyncRuns` duy nhất. */
+  runId?: string;
+}
+
+export interface BackfillMessagesBatchResult {
+  runId: string;
+  imported: number;
+  updated: number;
+  errors: number;
+  scannedConversations: number;
+  nextCursors: Record<string, string | null>;
+  oldestUpdatedAt: string | null;
+  done: boolean;
+  warnings: string[];
+  errorDetails: string[];
 }
 
 type FacebookForm = {
@@ -187,6 +216,398 @@ async function refreshFacebookPageName(pageId: string, name: string | null) {
     .where(eq(facebookPages.facebookPageId, pageId));
 }
 
+const INITIAL_CONV_MSG_LIMIT = 25;
+const CONVERSATION_FIELDS = `id,updated_time,link,participants,messages.limit(${INITIAL_CONV_MSG_LIMIT}){id,message,from,created_time}`;
+const DEEP_MSG_PAGE_LIMIT = 100;
+const MAX_DEEP_MSG_PAGES = 3;
+const DEEP_ENRICH_CONCURRENCY = 6;
+const MAX_RECENT_CONV_PAGES = 12;
+
+type PagedConversationsResponse = {
+  data?: FacebookConversationNode[];
+  paging?: {
+    cursors?: { before?: string; after?: string };
+    next?: string;
+  };
+};
+
+type PagedMessagesResponse = {
+  data?: FacebookConversationMessage[];
+  paging?: {
+    cursors?: { before?: string; after?: string };
+    next?: string;
+  };
+};
+
+/**
+ * Nếu 25 tin nhắn đầu chưa có SĐT nhưng hội thoại dài hơn 25 tin (vd Page gửi nhiều tin CSKH / chốt ship),
+ * lật sâu tiếp `/{convId}/messages` (mỗi đợt 100 tin, tối đa ~325 tin) và dừng ngay khi bắt được SĐT khách.
+ */
+async function enrichConversationMessagesIfNeeded(
+  conv: FacebookConversationNode,
+  pageId: string,
+  accessToken: string,
+): Promise<FacebookConversationNode> {
+  const initialMapped = mapFacebookConversationLead(conv, pageId);
+  if (initialMapped?.phone) return conv;
+
+  const initialMsgs = conv.messages?.data ?? [];
+  let afterCursor = conv.messages?.paging?.cursors?.after?.trim() || null;
+  if (!afterCursor && initialMsgs.length < INITIAL_CONV_MSG_LIMIT) {
+    return conv;
+  }
+
+  const participants = conv.participants?.data ?? [];
+  const customerId = participants.find((p) => p.id && p.id !== pageId)?.id;
+
+  const collected = [...initialMsgs];
+  const seenIds = new Set(initialMsgs.map((m) => m.id).filter(Boolean));
+
+  for (let pageIdx = 0; pageIdx < MAX_DEEP_MSG_PAGES; pageIdx++) {
+    try {
+      const msgRes = await graphGet<PagedMessagesResponse>(
+        `/${conv.id}/messages`,
+        {
+          fields: "id,message,from,created_time",
+          limit: String(DEEP_MSG_PAGE_LIMIT),
+          ...(afterCursor ? { after: afterCursor } : {}),
+        },
+        { accessToken },
+      );
+
+      const batch = msgRes?.data ?? [];
+      if (batch.length === 0) break;
+
+      let foundPhoneInBatch = false;
+      for (const m of batch) {
+        if (m.id && seenIds.has(m.id)) continue;
+        if (m.id) seenIds.add(m.id);
+        collected.push(m);
+
+        const isCustomerMsg =
+          Boolean(m.from?.id && m.from.id !== pageId) &&
+          (!customerId || m.from?.id === customerId);
+        if (!foundPhoneInBatch && isCustomerMsg && extractPhoneFromText(m.message)) {
+          foundPhoneInBatch = true;
+        }
+      }
+
+      if (foundPhoneInBatch) break;
+
+      const nextAfter = msgRes?.paging?.cursors?.after?.trim() || null;
+      if (!nextAfter || nextAfter === afterCursor) break;
+      afterCursor = nextAfter;
+    } catch {
+      break;
+    }
+  }
+
+  return {
+    ...conv,
+    messages: {
+      ...conv.messages,
+      data: collected,
+    },
+  };
+}
+
+async function enrichConversationsBatch(
+  conversations: FacebookConversationNode[],
+  pageId: string,
+  accessToken: string,
+): Promise<FacebookConversationNode[]> {
+  if (conversations.length === 0) return [];
+  const out = new Array<FacebookConversationNode>(conversations.length);
+  for (let i = 0; i < conversations.length; i += DEEP_ENRICH_CONCURRENCY) {
+    const slice = conversations.slice(i, i + DEEP_ENRICH_CONCURRENCY);
+    const enriched = await Promise.all(
+      slice.map((conv) => enrichConversationMessagesIfNeeded(conv, pageId, accessToken)),
+    );
+    for (let j = 0; j < enriched.length; j++) {
+      out[i + j] = enriched[j]!;
+    }
+  }
+  return out;
+}
+
+function createLeadDedupHelpers(db: ReturnType<typeof getDb>) {
+  const phoneLocks = new Map<string, Promise<void>>();
+
+  async function withPhoneLock(
+    pageId: string,
+    phone: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    const pKey = phone ? phoneKey(phone) : "";
+    if (!pKey) {
+      await fn();
+      return;
+    }
+    const lockKey = `${pageId}::${pKey}`;
+    const prev = phoneLocks.get(lockKey) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const current = prev.then(() => gate);
+    phoneLocks.set(lockKey, current);
+    await prev;
+    try {
+      await fn();
+    } finally {
+      release();
+      if (phoneLocks.get(lockKey) === current) {
+        phoneLocks.delete(lockKey);
+      }
+    }
+  }
+
+  async function findExistingLead(
+    fbLeadId: string,
+    pageId: string,
+    phone?: string,
+  ) {
+    const pKey = phone ? phoneKey(phone) : "";
+    const whereClause =
+      pKey.length >= 9
+        ? or(
+            eq(leads.facebookLeadId, fbLeadId),
+            and(
+              eq(leads.facebookPageId, pageId),
+              ne(leads.phone, ""),
+              sql`regexp_replace(regexp_replace(regexp_replace(${leads.phone}, '\\D', '', 'g'), '^840(\\d{9,10})$', '0\\1'), '^84(\\d{9}|2\\d{9})$', '0\\1') = ${pKey}`,
+            ),
+          )!
+        : eq(leads.facebookLeadId, fbLeadId);
+
+    const [row] = await db
+      .select({
+        id: leads.id,
+        facebookLeadId: leads.facebookLeadId,
+        channelDetail: leads.channelDetail,
+        name: leads.name,
+        phone: leads.phone,
+        campaign: leads.campaign,
+        adContent: leads.adContent,
+        facebookFormId: leads.facebookFormId,
+        careNote: leads.careNote,
+        attrs: leads.attrs,
+      })
+      .from(leads)
+      .where(whereClause)
+      .orderBy(
+        sql`case when ${leads.facebookLeadId} = ${fbLeadId} then 0 else 1 end`,
+        asc(leads.createdAt),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  return { withPhoneLock, findExistingLead };
+}
+
+async function upsertMessengerConversationsBatch(params: {
+  db: ReturnType<typeof getDb>;
+  pageId: string;
+  pageName: string | null;
+  pageToken: string;
+  projectId: string | null;
+  conversations: FacebookConversationNode[];
+  cutoffMs: number | null;
+  withPhoneLock: ReturnType<typeof createLeadDedupHelpers>["withPhoneLock"];
+  findExistingLead: ReturnType<typeof createLeadDedupHelpers>["findExistingLead"];
+  onImported: (lead: {
+    leadId: string;
+    name: string | null;
+    phone: string;
+    pageId: string;
+    pageName: string | null;
+    createdAt: Date | undefined;
+  }) => void;
+  onUpdated: () => void;
+  onError: (error: unknown) => void;
+}) {
+  const {
+    db,
+    pageId,
+    pageName,
+    pageToken,
+    projectId,
+    conversations,
+    cutoffMs,
+    withPhoneLock,
+    findExistingLead,
+    onImported,
+    onUpdated,
+    onError,
+  } = params;
+
+  const eligibleConvs = conversations.filter((conv) => {
+    const convUpdated = parseCreatedAt(conv.updated_time);
+    if (cutoffMs !== null && convUpdated && convUpdated.getTime() < cutoffMs) {
+      return false;
+    }
+    return true;
+  });
+  if (eligibleConvs.length === 0) return;
+
+  const enrichedConvs = await enrichConversationsBatch(eligibleConvs, pageId, pageToken);
+
+  const psidsInBatch = enrichedConvs
+    .flatMap((c) => c.participants?.data ?? [])
+    .map((p) => p.id?.trim())
+    .filter((id): id is string => Boolean(id && id !== pageId));
+
+  const referralsByPsid = new Map<
+    string,
+    typeof facebookMessengerReferrals.$inferSelect
+  >();
+  if (psidsInBatch.length > 0) {
+    try {
+      const refRows = await db
+        .select()
+        .from(facebookMessengerReferrals)
+        .where(
+          and(
+            eq(facebookMessengerReferrals.facebookPageId, pageId),
+            inArray(facebookMessengerReferrals.psid, [...new Set(psidsInBatch)]),
+          ),
+        );
+      if (Array.isArray(refRows)) {
+        for (const row of refRows) {
+          referralsByPsid.set(row.psid, row);
+        }
+      }
+    } catch {
+      // Không chặn luồng đồng bộ nếu chưa có dữ liệu referral.
+    }
+  }
+
+  for (const conv of enrichedConvs) {
+    const mapped = mapFacebookConversationLead(conv, pageId);
+    if (!mapped || !mapped.phone) continue;
+
+    const msgReferral = mapped.attrs.psid
+      ? referralsByPsid.get(mapped.attrs.psid) ?? null
+      : null;
+    if (msgReferral) {
+      if (msgReferral.postUrl) mapped.attrs._ad_post_url = msgReferral.postUrl;
+      if (msgReferral.previewUrl) mapped.attrs._ad_preview_url = msgReferral.previewUrl;
+      mapped.attrs._ad_creative_v1 = "1";
+    }
+
+    await withPhoneLock(pageId, mapped.phone, async () => {
+      try {
+        const existing = await findExistingLead(mapped.facebookLeadId, pageId, mapped.phone);
+        if (existing) {
+          const isCrossChannel =
+            Boolean(existing.facebookLeadId && existing.facebookLeadId !== mapped.facebookLeadId) ||
+            (existing.channelDetail !== undefined && existing.channelDetail !== "TIN_NHAN");
+
+          const incomingAttrs = { ...mapped.attrs };
+          if (isCrossChannel && mapped.isOnlyFormEcho) {
+            delete incomingAttrs.noi_dung_tin_nhan;
+          }
+          const nextAttrs = { ...(existing.attrs ?? {}), ...incomingAttrs };
+
+          const normalizedExistingPhone = existing.phone ? normalizePhone(existing.phone) : "";
+          const nextPhone = normalizedExistingPhone || mapped.phone;
+          const nextCareNote =
+            !existing.careNote && mapped.careNote && !(isCrossChannel && mapped.isOnlyFormEcho)
+              ? mapped.careNote
+              : existing.careNote;
+          const nextName = isCrossChannel
+            ? !existing.name && mapped.name
+              ? mapped.name
+              : undefined
+            : mapped.name || undefined;
+
+          const msgAdContent = msgReferral
+            ? msgReferral.resolvedAdContent ?? msgReferral.adTitle ?? null
+            : null;
+
+          await db
+            .update(leads)
+            .set({
+              ...(nextName ? { name: nextName } : {}),
+              ...(nextPhone ? { phone: nextPhone } : {}),
+              ...(nextCareNote !== undefined ? { careNote: nextCareNote } : {}),
+              ...(!existing.campaign && msgReferral?.campaignName
+                ? { campaign: msgReferral.campaignName }
+                : {}),
+              ...(!existing.adContent && msgAdContent ? { adContent: msgAdContent } : {}),
+              ...(msgReferral?.adId && !isCrossChannel
+                ? { facebookAdId: msgReferral.adId }
+                : {}),
+              ...(msgReferral?.campaignId && !isCrossChannel
+                ? { facebookCampaignId: msgReferral.campaignId }
+                : {}),
+              attrs: nextAttrs,
+              ...(projectId ? { projectId } : {}),
+              facebookPageId: pageId,
+              updatedAt: new Date(),
+            })
+            .where(eq(leads.id, existing.id));
+          onUpdated();
+          return;
+        }
+
+        const msgAdContent = msgReferral
+          ? msgReferral.resolvedAdContent ?? msgReferral.adTitle ?? null
+          : null;
+
+        const insertedId = await db.transaction(async (tx) => {
+          const [inserted] = await tx
+            .insert(leads)
+            .values({
+              name: mapped.name,
+              phone: mapped.phone,
+              source: "FACEBOOK",
+              channelDetail: "TIN_NHAN",
+              facebookLeadId: mapped.facebookLeadId,
+              facebookPageId: pageId,
+              ...(msgReferral?.adId ? { facebookAdId: msgReferral.adId } : {}),
+              ...(msgReferral?.campaignId
+                ? { facebookCampaignId: msgReferral.campaignId }
+                : {}),
+              ...(msgReferral?.campaignName ? { campaign: msgReferral.campaignName } : {}),
+              ...(msgAdContent ? { adContent: msgAdContent } : {}),
+              projectId,
+              ...(mapped.createdAt ? { createdAt: mapped.createdAt } : {}),
+              careNote: mapped.careNote ?? "",
+              attrs: mapped.attrs,
+            })
+            .returning({ id: leads.id });
+
+          if (!inserted) {
+            throw new Error(`Could not insert Messenger lead ${mapped.facebookLeadId}`);
+          }
+
+          await tx.insert(activityLogs).values({
+            leadId: inserted.id,
+            kind: "CREATE",
+            message: "Lead đồng bộ từ Hộp thư Tin nhắn Fanpage (Messenger).",
+            actorName: "Facebook sync",
+          });
+
+          return inserted.id;
+        });
+
+        onImported({
+          leadId: insertedId,
+          name: mapped.name,
+          phone: mapped.phone,
+          pageId,
+          pageName,
+          createdAt: mapped.createdAt,
+        });
+      } catch (error) {
+        onError(error);
+      }
+    });
+  }
+}
+
 export async function syncFacebookLeads(options?: { projectId?: string; recentDays?: number }): Promise<SyncLeadsResult> {
   const cutoffMs = options?.recentDays ? Date.now() - options.recentDays * 86_400_000 : null;
   const recentPushThresholdMs = Date.now() - 48 * 3_600_000;
@@ -243,80 +664,8 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
   try {
     const pageTokens = await resolvePageAccessTokens(pageIds);
     const fallbackProjectId = (await getDefaultProject().catch(() => null))?.id ?? null;
+    const { withPhoneLock, findExistingLead } = createLeadDedupHelpers(db);
 
-    const phoneLocks = new Map<string, Promise<void>>();
-    async function withPhoneLock(
-      pageId: string,
-      phone: string,
-      fn: () => Promise<void>,
-    ): Promise<void> {
-      const pKey = phone ? phoneKey(phone) : "";
-      if (!pKey) {
-        await fn();
-        return;
-      }
-      const lockKey = `${pageId}::${pKey}`;
-      const prev = phoneLocks.get(lockKey) ?? Promise.resolve();
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const current = prev.then(() => gate);
-      phoneLocks.set(lockKey, current);
-      await prev;
-      try {
-        await fn();
-      } finally {
-        release();
-        if (phoneLocks.get(lockKey) === current) {
-          phoneLocks.delete(lockKey);
-        }
-      }
-    }
-
-    async function findExistingLead(
-      fbLeadId: string,
-      pageId: string,
-      phone?: string,
-    ) {
-      const pKey = phone ? phoneKey(phone) : "";
-      const whereClause =
-        pKey.length >= 9
-          ? or(
-              eq(leads.facebookLeadId, fbLeadId),
-              and(
-                eq(leads.facebookPageId, pageId),
-                ne(leads.phone, ""),
-                sql`regexp_replace(regexp_replace(regexp_replace(${leads.phone}, '\\D', '', 'g'), '^840(\\d{9,10})$', '0\\1'), '^84(\\d{9}|2\\d{9})$', '0\\1') = ${pKey}`,
-              ),
-            )!
-          : eq(leads.facebookLeadId, fbLeadId);
-
-      const [row] = await db
-        .select({
-          id: leads.id,
-          facebookLeadId: leads.facebookLeadId,
-          channelDetail: leads.channelDetail,
-          name: leads.name,
-          phone: leads.phone,
-          campaign: leads.campaign,
-          adContent: leads.adContent,
-          facebookFormId: leads.facebookFormId,
-          careNote: leads.careNote,
-          attrs: leads.attrs,
-        })
-        .from(leads)
-        .where(whereClause)
-        .orderBy(
-          sql`case when ${leads.facebookLeadId} = ${fbLeadId} then 0 else 1 end`,
-          asc(leads.createdAt),
-        )
-        .limit(1);
-      return row ?? null;
-    }
-
-    let canSyncMessaging = true;
-    let canSyncComments = true;
     const adMetaCache = new Map<string, ResolvedAdMeta | null>();
 
     async function fetchAdMeta(adId: string, pageAccessToken: string): Promise<ResolvedAdMeta | null> {
@@ -387,10 +736,10 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
         recordError(new Error(`Page ${pageId} (Lead Form): ${errorMessage(error)}`));
       }
 
+      // Quét cả Form đã tạm dừng/lưu trữ nếu có lead (vì `fetchFormLeads` đã lọc `time_created > cutoffMs` ở phía Meta),
+      // tránh sót lead khi Marketer vừa tắt Form ngay sau khi khách điền.
       const candidateForms = forms.filter(
-        (f) =>
-          (f.status === undefined || f.status === "ACTIVE" || cutoffMs === null) &&
-          (f.leads_count === undefined || f.leads_count > 0),
+        (f) => f.leads_count === undefined || f.leads_count > 0,
       );
 
       const FORM_CONCURRENCY = 8;
@@ -548,184 +897,67 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
         );
       }
 
-      if (canSyncMessaging) try {
-        const convRes = await graphGet<{ data?: FacebookConversationNode[] }>(
-          `/${pageId}/conversations`,
-          {
-            fields:
-              "id,updated_time,link,participants,messages.limit(20){id,message,from,created_time}",
-            limit: "50",
-          },
-          { accessToken: pageAuth.token },
-        );
-        const conversations = convRes?.data ?? [];
+      try {
+        const maxConvPages = cutoffMs !== null ? MAX_RECENT_CONV_PAGES : 1;
+        let afterCursor: string | null = null;
+        const collectedConvs: FacebookConversationNode[] = [];
 
-        const psidsInBatch = conversations
-          .flatMap((c) => c.participants?.data ?? [])
-          .map((p) => p.id?.trim())
-          .filter((id): id is string => Boolean(id && id !== pageId));
+        for (let pageIdx = 0; pageIdx < maxConvPages; pageIdx++) {
+          const convRes: PagedConversationsResponse = await graphGet<PagedConversationsResponse>(
+            `/${pageId}/conversations`,
+            {
+              fields: CONVERSATION_FIELDS,
+              limit: "50",
+              ...(afterCursor ? { after: afterCursor } : {}),
+            },
+            { accessToken: pageAuth.token },
+          );
+          const batch = convRes?.data ?? [];
+          collectedConvs.push(...batch);
 
-        const referralsByPsid = new Map<
-          string,
-          typeof facebookMessengerReferrals.$inferSelect
-        >();
-        if (psidsInBatch.length > 0) {
-          try {
-            const refRows = await db
-              .select()
-              .from(facebookMessengerReferrals)
-              .where(
-                and(
-                  eq(facebookMessengerReferrals.facebookPageId, pageId),
-                  inArray(facebookMessengerReferrals.psid, [...new Set(psidsInBatch)]),
-                ),
-              );
-            if (Array.isArray(refRows)) {
-              for (const row of refRows) {
-                referralsByPsid.set(row.psid, row);
-              }
-            }
-          } catch {
-            // Không chặn luồng đồng bộ nếu chưa có dữ liệu referral.
+          const nextAfter = convRes?.paging?.cursors?.after?.trim() || null;
+          if (!nextAfter || nextAfter === afterCursor || batch.length === 0) break;
+          if (cutoffMs !== null) {
+            const lastUpdated = parseCreatedAt(batch[batch.length - 1]?.updated_time);
+            if (lastUpdated && lastUpdated.getTime() < cutoffMs) break;
           }
+          afterCursor = nextAfter;
         }
 
-        for (const conv of conversations) {
-          const convUpdated = parseCreatedAt(conv.updated_time);
-          if (cutoffMs !== null && convUpdated && convUpdated.getTime() < cutoffMs) {
-            continue;
-          }
-          const mapped = mapFacebookConversationLead(conv, pageId);
-          if (!mapped || !mapped.phone) continue;
-
-          const msgReferral = mapped.attrs.psid
-            ? referralsByPsid.get(mapped.attrs.psid) ?? null
-            : null;
-          if (msgReferral) {
-            if (msgReferral.postUrl) mapped.attrs._ad_post_url = msgReferral.postUrl;
-            if (msgReferral.previewUrl) mapped.attrs._ad_preview_url = msgReferral.previewUrl;
-            mapped.attrs._ad_creative_v1 = "1";
-          }
-
-          await withPhoneLock(pageId, mapped.phone, async () => {
-            try {
-              const existing = await findExistingLead(mapped.facebookLeadId, pageId, mapped.phone);
-              if (existing) {
-                const isCrossChannel =
-                  Boolean(existing.facebookLeadId && existing.facebookLeadId !== mapped.facebookLeadId) ||
-                  (existing.channelDetail !== undefined && existing.channelDetail !== "TIN_NHAN");
-
-                const incomingAttrs = { ...mapped.attrs };
-                if (isCrossChannel && mapped.isOnlyFormEcho) {
-                  delete incomingAttrs.noi_dung_tin_nhan;
-                }
-                const nextAttrs = { ...(existing.attrs ?? {}), ...incomingAttrs };
-
-                const normalizedExistingPhone = existing.phone ? normalizePhone(existing.phone) : "";
-                const nextPhone = normalizedExistingPhone || mapped.phone;
-                const nextCareNote =
-                  !existing.careNote && mapped.careNote && !(isCrossChannel && mapped.isOnlyFormEcho)
-                    ? mapped.careNote
-                    : existing.careNote;
-                const nextName = isCrossChannel
-                  ? !existing.name && mapped.name
-                    ? mapped.name
-                    : undefined
-                  : mapped.name || undefined;
-
-                const msgAdContent = msgReferral
-                  ? msgReferral.resolvedAdContent ?? msgReferral.adTitle ?? null
-                  : null;
-
-                await db
-                  .update(leads)
-                  .set({
-                    ...(nextName ? { name: nextName } : {}),
-                    ...(nextPhone ? { phone: nextPhone } : {}),
-                    ...(nextCareNote !== undefined ? { careNote: nextCareNote } : {}),
-                    ...(!existing.campaign && msgReferral?.campaignName
-                      ? { campaign: msgReferral.campaignName }
-                      : {}),
-                    ...(!existing.adContent && msgAdContent ? { adContent: msgAdContent } : {}),
-                    ...(msgReferral?.adId && !isCrossChannel
-                      ? { facebookAdId: msgReferral.adId }
-                      : {}),
-                    ...(msgReferral?.campaignId && !isCrossChannel
-                      ? { facebookCampaignId: msgReferral.campaignId }
-                      : {}),
-                    attrs: nextAttrs,
-                    ...(projectId ? { projectId } : {}),
-                    facebookPageId: pageId,
-                    updatedAt: new Date(),
-                  })
-                  .where(eq(leads.id, existing.id));
-                counts.updated += 1;
-                byChannel.message += 1;
-                return;
-              }
-
-              const msgAdContent = msgReferral
-                ? msgReferral.resolvedAdContent ?? msgReferral.adTitle ?? null
-                : null;
-
-              const insertedId = await db.transaction(async (tx) => {
-                const [inserted] = await tx
-                  .insert(leads)
-                  .values({
-                    name: mapped.name,
-                    phone: mapped.phone,
-                    source: "FACEBOOK",
-                    channelDetail: "TIN_NHAN",
-                    facebookLeadId: mapped.facebookLeadId,
-                    facebookPageId: pageId,
-                    ...(msgReferral?.adId ? { facebookAdId: msgReferral.adId } : {}),
-                    ...(msgReferral?.campaignId
-                      ? { facebookCampaignId: msgReferral.campaignId }
-                      : {}),
-                    ...(msgReferral?.campaignName ? { campaign: msgReferral.campaignName } : {}),
-                    ...(msgAdContent ? { adContent: msgAdContent } : {}),
-                    projectId,
-                    ...(mapped.createdAt ? { createdAt: mapped.createdAt } : {}),
-                    careNote: mapped.careNote ?? "",
-                    attrs: mapped.attrs,
-                  })
-                  .returning({ id: leads.id });
-
-                if (!inserted) {
-                  throw new Error(`Could not insert Messenger lead ${mapped.facebookLeadId}`);
-                }
-
-                await tx.insert(activityLogs).values({
-                  leadId: inserted.id,
-                  kind: "CREATE",
-                  message: "Lead đồng bộ từ Hộp thư Tin nhắn Fanpage (Messenger).",
-                  actorName: "Facebook sync",
-                });
-
-                return inserted.id;
+        await upsertMessengerConversationsBatch({
+          db,
+          pageId,
+          pageName: pageAuth.name ?? null,
+          pageToken: pageAuth.token,
+          projectId,
+          conversations: collectedConvs,
+          cutoffMs,
+          withPhoneLock,
+          findExistingLead,
+          onImported: (lead) => {
+            counts.imported += 1;
+            byChannel.message += 1;
+            if (!lead.createdAt || lead.createdAt.getTime() >= recentPushThresholdMs) {
+              newlyImportedLeads.push({
+                leadId: lead.leadId,
+                name: lead.name,
+                phone: lead.phone,
+                pageId: lead.pageId,
+                pageName: lead.pageName,
               });
-              counts.imported += 1;
-              byChannel.message += 1;
-              if (!mapped.createdAt || mapped.createdAt.getTime() >= recentPushThresholdMs) {
-                newlyImportedLeads.push({
-                  leadId: insertedId,
-                  name: mapped.name,
-                  phone: mapped.phone,
-                  pageId,
-                  pageName: pageAuth.name ?? null,
-                });
-              }
-            } catch (error) {
-              recordError(error);
             }
-          });
-        }
+          },
+          onUpdated: () => {
+            counts.updated += 1;
+            byChannel.message += 1;
+          },
+          onError: recordError,
+        });
       } catch (error) {
         if (isPermissionError(error)) {
           recordWarning(
-            `Thiếu quyền "pages_messaging" trên FACEBOOK_ACCESS_TOKEN để đồng bộ Lead Tin nhắn (Messenger)`,
+            `Thiếu quyền "pages_messaging" trên Fanpage ${pageAuth.name ?? pageId} để đồng bộ Lead Tin nhắn (Messenger)`,
           );
-          canSyncMessaging = false;
         } else {
           recordError(new Error(`Page ${pageId} (Messenger): ${errorMessage(error)}`));
         }
@@ -734,13 +966,13 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
       // =======================================================================
       // KÊNH 3: LEAD BÌNH LUẬN (`/{pageId}/published_posts` -> `/{postId}/comments` -> `channelDetail: "COMMENT"`)
       // =======================================================================
-      if (canSyncComments) try {
+      try {
         const postsRes = await graphGet<{ data?: FacebookPostNode[] }>(
           `/${pageId}/published_posts`,
           {
             fields:
-              "id,message,permalink_url,created_time,comments.filter(stream).limit(50){id,message,from,created_time,permalink_url}",
-            limit: "15",
+              "id,message,permalink_url,created_time,comments.filter(stream).limit(100){id,message,from,created_time,permalink_url}",
+            limit: "25",
           },
           { accessToken: pageAuth.token },
         );
@@ -757,7 +989,7 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                 {
                   fields: "id,message,from,created_time,permalink_url",
                   filter: "stream",
-                  limit: "50",
+                  limit: "100",
                 },
                 { accessToken: pageAuth.token },
               );
@@ -765,9 +997,8 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
             } catch (commentErr) {
               if (isPermissionError(commentErr)) {
                 recordWarning(
-                  `Thiếu quyền "pages_read_user_content" trên FACEBOOK_ACCESS_TOKEN để đồng bộ Lead Bình luận (Comment)`,
+                  `Thiếu quyền "pages_read_user_content" trên Fanpage ${pageAuth.name ?? pageId} để đồng bộ Lead Bình luận (Comment)`,
                 );
-                canSyncComments = false;
                 break;
               }
               continue;
@@ -872,9 +1103,8 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
       } catch (error) {
         if (isPermissionError(error)) {
           recordWarning(
-            `Thiếu quyền "pages_read_user_content" trên FACEBOOK_ACCESS_TOKEN để đồng bộ Lead Bình luận (Comment)`,
+            `Thiếu quyền "pages_read_user_content" trên Fanpage ${pageAuth.name ?? pageId} để đồng bộ Lead Bình luận (Comment)`,
           );
-          canSyncComments = false;
         } else {
           recordError(new Error(`Page ${pageId} (Comments): ${errorMessage(error)}`));
         }
@@ -923,6 +1153,258 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
       .where(eq(metaSyncRuns.id, run.id));
     throw error;
   }
+}
+
+/**
+ * Quét vét lịch sử hộp thư Messenger theo từng đợt ngắn (chunked cursor pagination):
+ * - Mỗi đợt chỉ quét `pagesPerStep` trang (mặc định 3 trang = 150 hội thoại/Fanpage, ~8-12 giây/đợt)
+ *   nên không bao giờ bị timeout trên Serverless và không tốn RAM.
+ * - Tự động đọc sâu tin nhắn cũ (`enrichConversationMessagesIfNeeded`) cho các hội thoại > 25 tin.
+ * - Tắt bắn Web Push hàng loạt để không spam thông báo cho các đơn hàng lịch sử.
+ */
+export async function backfillFacebookMessagesBatch(
+  input?: BackfillMessagesBatchInput,
+): Promise<BackfillMessagesBatchResult> {
+  const config = getFacebookConfig();
+  if (!config) {
+    throw new Error("Facebook Graph is not configured (thiếu FACEBOOK_ACCESS_TOKEN).");
+  }
+
+  const pageIds =
+    input?.pageIds && input.pageIds.length > 0
+      ? [...new Set(input.pageIds.map((id) => id.trim()).filter(Boolean))]
+      : await resolveActiveFacebookPageIds(input?.projectId);
+  if (pageIds.length === 0) {
+    throw new Error(
+      input?.projectId
+        ? "Dự án chưa có Fanpage nào đang bật để quét lịch sử."
+        : "Chưa có Fanpage nào đang bật để quét lịch sử.",
+    );
+  }
+
+  const pagesPerStep = Math.min(Math.max(input?.pagesPerStep ?? 1, 1), 6);
+  const cutoffMs =
+    input?.sinceDays && input.sinceDays > 0 ? Date.now() - input.sinceDays * 86_400_000 : null;
+  const tag = syncScopeTag(input?.projectId);
+
+  const db = getDb();
+  let runId = input?.runId?.trim() || "";
+  if (!runId) {
+    const [run] = await db
+      .insert(metaSyncRuns)
+      .values({
+        kind: "leads",
+        status: "ok",
+        message: `${tag}Đang quét lịch sử hộp thư Messenger…`,
+      })
+      .returning({ id: metaSyncRuns.id });
+    if (!run) {
+      throw new Error("Could not create Facebook message backfill sync run");
+    }
+    runId = run.id;
+  }
+
+  const counts = { imported: 0, updated: 0, errors: 0 };
+  let scannedConversations = 0;
+  let oldestMs: number | null = null;
+  const warningSet = new Set<string>();
+  const errorDetails: string[] = [];
+  const nextCursors: Record<string, string | null> = {};
+
+  function recordError(error: unknown) {
+    counts.errors += 1;
+    if (errorDetails.length < 5) errorDetails.push(errorMessage(error));
+  }
+
+  const pageTokens = await resolvePageAccessTokens(pageIds);
+  const fallbackProjectId = (await getDefaultProject().catch(() => null))?.id ?? null;
+  const { withPhoneLock, findExistingLead } = createLeadDedupHelpers(db);
+
+  async function scanPageBatch(pageId: string) {
+    if (input?.cursors && pageId in input.cursors && input.cursors[pageId] === null) {
+      nextCursors[pageId] = null;
+      return;
+    }
+
+    const pageAuth = pageTokens.get(pageId);
+    if (!pageAuth) {
+      warningSet.add(`Không lấy được Page Access Token cho Fanpage ${pageId}.`);
+      nextCursors[pageId] = null;
+      return;
+    }
+
+    const projectId = (await getFacebookPageProjectId(pageId)) ?? fallbackProjectId;
+    let cursor: string | null = input?.cursors?.[pageId] ?? null;
+    let abortedByTransientError = false;
+
+    for (let step = 0; step < pagesPerStep; step++) {
+      try {
+        const convRes = await graphGet<PagedConversationsResponse>(
+          `/${pageId}/conversations`,
+          {
+            fields: CONVERSATION_FIELDS,
+            limit: "50",
+            ...(cursor ? { after: cursor } : {}),
+          },
+          { accessToken: pageAuth.token },
+        );
+
+        const batch = convRes?.data ?? [];
+        scannedConversations += batch.length;
+
+        for (const c of batch) {
+          const t = parseCreatedAt(c.updated_time)?.getTime();
+          if (t !== undefined && (oldestMs === null || t < oldestMs)) {
+            oldestMs = t;
+          }
+        }
+
+        if (batch.length > 0) {
+          await upsertMessengerConversationsBatch({
+            db,
+            pageId,
+            pageName: pageAuth.name ?? null,
+            pageToken: pageAuth.token,
+            projectId,
+            conversations: batch,
+            cutoffMs,
+            withPhoneLock,
+            findExistingLead,
+            onImported: () => {
+              counts.imported += 1;
+            },
+            onUpdated: () => {
+              counts.updated += 1;
+            },
+            onError: recordError,
+          });
+        }
+
+        const nextAfter = convRes?.paging?.cursors?.after?.trim() || null;
+        const lastConvTime = parseCreatedAt(batch[batch.length - 1]?.updated_time);
+        const reachedCutoff =
+          cutoffMs !== null && Boolean(lastConvTime && lastConvTime.getTime() < cutoffMs);
+
+        if (!nextAfter || nextAfter === cursor || batch.length === 0 || reachedCutoff) {
+          cursor = null;
+          break;
+        }
+        cursor = nextAfter;
+      } catch (error) {
+        if (isPermissionError(error)) {
+          warningSet.add(
+            `Thiếu quyền "pages_messaging" trên Fanpage ${pageAuth.name ?? pageId} để quét hộp thư.`,
+          );
+          cursor = null;
+        } else {
+          recordError(new Error(`Page ${pageAuth.name ?? pageId}: ${errorMessage(error)}`));
+          abortedByTransientError = true;
+        }
+        break;
+      }
+    }
+
+    if (!abortedByTransientError) {
+      await db
+        .update(facebookPages)
+        .set(
+          cursor === null
+            ? { messengerBackfillCursor: null, messengerBackfilledAt: new Date(), updatedAt: new Date() }
+            : { messengerBackfillCursor: cursor, updatedAt: new Date() },
+        )
+        .where(eq(facebookPages.facebookPageId, pageId))
+        .catch(() => undefined);
+    } else if (cursor) {
+      await db
+        .update(facebookPages)
+        .set({ messengerBackfillCursor: cursor, updatedAt: new Date() })
+        .where(eq(facebookPages.facebookPageId, pageId))
+        .catch(() => undefined);
+    }
+
+    nextCursors[pageId] = abortedByTransientError ? null : cursor;
+  }
+
+  const PAGE_CONCURRENCY = 4;
+  for (let i = 0; i < pageIds.length; i += PAGE_CONCURRENCY) {
+    const slice = pageIds.slice(i, i + PAGE_CONCURRENCY);
+    await Promise.all(slice.map((pid) => scanPageBatch(pid)));
+  }
+
+  const done = Object.values(nextCursors).every((c) => c === null);
+  const warnings = [...warningSet];
+  const statusLabel = done ? "Đã hoàn tất quét lịch sử hộp thư Messenger" : "Đang quét lịch sử hộp thư Messenger";
+
+  await db
+    .update(metaSyncRuns)
+    .set({
+      status: counts.errors > 0 && counts.imported + counts.updated === 0 ? "error" : "ok",
+      finishedAt: new Date(),
+      imported: sql`${metaSyncRuns.imported} + ${counts.imported}`,
+      updated: sql`${metaSyncRuns.updated} + ${counts.updated}`,
+      errors: sql`${metaSyncRuns.errors} + ${counts.errors}`,
+      message: `${tag}${statusLabel} (+${counts.imported} mới, ${counts.updated} cập nhật trong đợt vừa rồi).`,
+    })
+    .where(eq(metaSyncRuns.id, runId))
+    .catch(() => undefined);
+
+  return {
+    runId,
+    imported: counts.imported,
+    updated: counts.updated,
+    errors: counts.errors,
+    scannedConversations,
+    nextCursors,
+    oldestUpdatedAt: oldestMs !== null ? new Date(oldestMs).toISOString() : null,
+    done,
+    warnings,
+    errorDetails,
+  };
+}
+
+/**
+ * Chạy ngầm tự động trong mỗi nhịp Cron 15 phút:
+ * - Nếu tất cả Fanpage đang bật (có Page Token) đều đã có `messengerBackfilledAt`: trả về `null` ngay lập tức (0 API call, 0 chi phí).
+ * - Nếu có Fanpage mới thêm chưa quét lịch sử (`messengerBackfilledAt IS NULL`), tự động quét tiếp từng đợt nhỏ
+ *   từ `messengerBackfillCursor` cho tới khi hết toàn bộ lịch sử rồi đóng dấu `messengerBackfilledAt`.
+ */
+export async function autoContinuePendingMessengerBackfills(options?: {
+  maxPages?: number;
+  pagesPerStep?: number;
+}): Promise<BackfillMessagesBatchResult | null> {
+  const config = getFacebookConfig();
+  if (!config) return null;
+
+  const db = getDb();
+  const pendingRows = await db
+    .select({
+      facebookPageId: facebookPages.facebookPageId,
+      cursor: facebookPages.messengerBackfillCursor,
+    })
+    .from(facebookPages)
+    .where(and(eq(facebookPages.active, true), isNull(facebookPages.messengerBackfilledAt)))
+    .orderBy(asc(facebookPages.updatedAt));
+
+  if (pendingRows.length === 0) return null;
+
+  const pageTokens = await resolvePageAccessTokens(pendingRows.map((r) => r.facebookPageId));
+  const actionable = pendingRows.filter((r) => pageTokens.has(r.facebookPageId));
+  if (actionable.length === 0) return null;
+
+  const maxPages = Math.min(Math.max(options?.maxPages ?? 2, 1), 6);
+  const picked = actionable.slice(0, maxPages);
+  const cursors: Record<string, string | null> = {};
+  for (const row of picked) {
+    if (row.cursor) {
+      cursors[row.facebookPageId] = row.cursor;
+    }
+  }
+
+  return backfillFacebookMessagesBatch({
+    pageIds: picked.map((r) => r.facebookPageId),
+    cursors,
+    pagesPerStep: options?.pagesPerStep ?? 1,
+  });
 }
 
 /**

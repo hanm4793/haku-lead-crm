@@ -2,9 +2,12 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Clock, Copy, Radio, RefreshCw } from "lucide-react";
+import { Clock, Copy, History, Loader2, Radio, RefreshCw, Square } from "lucide-react";
 
-import { subscribeFacebookWebhookAction } from "@/app/settings/facebook-actions";
+import {
+  backfillFacebookMessagesBatchAction,
+  subscribeFacebookWebhookAction,
+} from "@/app/settings/facebook-actions";
 import { useToast } from "@/components/providers/toast-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +40,14 @@ export function FacebookSyncPanel({
   const toast = useToast();
   const [syncing, setSyncing] = React.useState(false);
   const [subscribingWebhook, setSubscribingWebhook] = React.useState(false);
+  const [backfilling, setBackfilling] = React.useState(false);
+  const [backfillStats, setBackfillStats] = React.useState<{
+    scanned: number;
+    imported: number;
+    updated: number;
+    oldestIso: string | null;
+  } | null>(null);
+  const stopBackfillRef = React.useRef(false);
   const [autoSyncMinutes, setAutoSyncMinutes] = React.useState<string>(() => {
     if (typeof window === "undefined") return "30";
     return window.localStorage.getItem("semtop_auto_sync_minutes") ?? "30";
@@ -124,6 +135,69 @@ export function FacebookSyncPanel({
     toast.success("Đã sao chép Callback URL", callbackUrl);
   };
 
+  const handleBackfillMessages = async () => {
+    stopBackfillRef.current = false;
+    setBackfilling(true);
+    setBackfillStats({ scanned: 0, imported: 0, updated: 0, oldestIso: null });
+
+    let cursors: Record<string, string | null> | undefined = undefined;
+    let runId: string | undefined = undefined;
+    let totalScanned = 0;
+    let totalImported = 0;
+    let totalUpdated = 0;
+
+    try {
+      while (!stopBackfillRef.current) {
+        const outcome = await backfillFacebookMessagesBatchAction({
+          cursors,
+          pagesPerStep: 1,
+          runId,
+        });
+        if (!outcome.ok) {
+          toast.error("Quét lịch sử hộp thư dừng lại", outcome.error);
+          break;
+        }
+        const res = outcome.result;
+        runId = res.runId;
+        cursors = res.nextCursors;
+        totalScanned += res.scannedConversations;
+        totalImported += res.imported;
+        totalUpdated += res.updated;
+
+        setBackfillStats({
+          scanned: totalScanned,
+          imported: totalImported,
+          updated: totalUpdated,
+          oldestIso: res.oldestUpdatedAt,
+        });
+
+        if (res.done) {
+          toast.success(
+            "Đã quét xong lịch sử hộp thư tất cả Fanpage",
+            `Đã duyệt ${totalScanned.toLocaleString("vi-VN")} hội thoại · +${totalImported} lead mới · ${totalUpdated} cập nhật.`,
+          );
+          break;
+        }
+      }
+      if (stopBackfillRef.current) {
+        toast.info(
+          "Đã tạm dừng quét lịch sử",
+          `Đã lưu an toàn +${totalImported} lead mới (${totalScanned.toLocaleString("vi-VN")} hội thoại đã quét).`,
+        );
+      }
+    } catch {
+      toast.error("Quét lịch sử gián đoạn", "Các lead đã quét ở đợt trước đã được lưu an toàn.");
+    } finally {
+      setBackfilling(false);
+    }
+  };
+
+  const oldestDateText = (() => {
+    if (!backfillStats?.oldestIso) return null;
+    const d = new Date(backfillStats.oldestIso);
+    return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString("vi-VN");
+  })();
+
   return (
     <div className="space-y-3 rounded-lg border border-border/60 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -151,12 +225,40 @@ export function FacebookSyncPanel({
               </SelectContent>
             </Select>
 
+            {backfilling ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 shrink-0 touch-manipulation gap-1.5 bg-card px-2.5 text-xs max-md:h-9 max-md:rounded-lg sm:px-3"
+                onClick={() => {
+                  stopBackfillRef.current = true;
+                }}
+              >
+                <Square className="size-3 shrink-0 fill-current text-destructive" />
+                <span>Dừng quét</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 shrink-0 touch-manipulation gap-1.5 bg-card px-2.5 text-xs max-md:h-9 max-md:rounded-lg sm:px-3"
+                disabled={syncing || !tokenConfigured}
+                onClick={() => void handleBackfillMessages()}
+              >
+                <History className="size-3.5 shrink-0 text-primary" />
+                <span className="max-sm:hidden">Quét lịch sử hộp thư cũ</span>
+                <span className="sm:hidden">Quét lịch sử</span>
+              </Button>
+            )}
+
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-8 shrink-0 gap-1.5 bg-card px-2.5 text-xs max-md:h-9 max-md:rounded-lg sm:px-3"
-              disabled={syncing || !tokenConfigured}
+              className="h-8 shrink-0 touch-manipulation gap-1.5 bg-card px-2.5 text-xs max-md:h-9 max-md:rounded-lg sm:px-3"
+              disabled={syncing || backfilling || !tokenConfigured}
               onClick={() => void handleFullSync()}
             >
               <RefreshCw className={cn("size-3.5 shrink-0", syncing && "animate-spin")} />
@@ -166,6 +268,28 @@ export function FacebookSyncPanel({
           </div>
         )}
       </div>
+
+      {backfillStats && (backfilling || backfillStats.scanned > 0) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/20 bg-primary/5 px-2.5 py-1.5 text-xs text-slate-700 tabular-nums">
+          {backfilling && <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />}
+          <span className="font-medium text-slate-800">
+            {backfilling ? "Đang quét lịch sử hộp thư:" : "Kết quả quét lịch sử:"}
+          </span>
+          <span>
+            Đã duyệt <strong>{backfillStats.scanned.toLocaleString("vi-VN")}</strong> hội thoại
+          </span>
+          <span>·</span>
+          <span className="font-semibold text-emerald-700">+{backfillStats.imported} lead mới</span>
+          <span>·</span>
+          <span>{backfillStats.updated} cập nhật</span>
+          {oldestDateText && (
+            <>
+              <span>·</span>
+              <span className="text-muted-foreground">tới mốc {oldestDateText}</span>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="space-y-2 text-xs sm:text-[13px]">
         <div className="flex flex-wrap items-center justify-between gap-1.5">
