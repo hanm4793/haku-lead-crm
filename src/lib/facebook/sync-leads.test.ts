@@ -853,5 +853,63 @@ describe("syncFacebookLeads", () => {
       inTransaction: true,
     });
   });
+
+  it("enforces the 5-year history floor so leads older than 5 years are never imported even if bumped recently", async () => {
+    const { db, inserted } = createDb();
+    mocks.getDb.mockReturnValue(db);
+    mocks.graphGetAllData.mockResolvedValueOnce([]);
+
+    mocks.graphGet
+      .mockResolvedValueOnce({
+        data: [
+          {
+            id: "t_very_old_2019",
+            updated_time: "2026-12-07T08:00:00+0000",
+            participants: { data: [{ id: "page-1" }, { id: "u_2019", name: "Khách 2019" }] },
+            messages: {
+              data: [
+                {
+                  id: "m_broadcast",
+                  message: "Chào anh, gửi anh BST mới",
+                  created_time: "2026-12-07T08:00:00+0000",
+                  from: { id: "page-1", name: "Page One" },
+                },
+                {
+                  id: "m_phone_2019",
+                  message: "Gọi anh 0912000111",
+                  created_time: "2019-05-10T09:00:00+0000",
+                  from: { id: "u_2019", name: "Khách 2019" },
+                },
+              ],
+            },
+          },
+          {
+            id: "t_within_5y_2023",
+            updated_time: "2023-06-15T10:00:00+0000",
+            participants: { data: [{ id: "page-1" }, { id: "u_2023", name: "Khách 2023" }] },
+            messages: {
+              data: [
+                {
+                  id: "m_phone_2023",
+                  message: "SĐT của chị 0988222333",
+                  created_time: "2023-06-15T10:00:00+0000",
+                  from: { id: "u_2023", name: "Khách 2023" },
+                },
+              ],
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ data: [] });
+
+    const res = await syncFacebookLeads();
+    expect(res).toMatchObject({ imported: 1, errors: 0 });
+    const leadInserts = inserted.filter((row) => row.table === leads);
+    expect(leadInserts).toHaveLength(1);
+    expect(leadInserts[0]?.values).toMatchObject({
+      phone: "0988222333",
+      name: "Khách 2023",
+    });
+  });
 });
 

@@ -223,6 +223,14 @@ const MAX_DEEP_MSG_PAGES = 3;
 const DEEP_ENRICH_CONCURRENCY = 6;
 const MAX_RECENT_CONV_PAGES = 12;
 
+/** Giới hạn quét & lưu trữ lead Facebook tối đa 5 năm gần nhất (từ 01/01 của 4 năm trước, vd 2026 -> 01/01/2022). */
+export const MAX_FACEBOOK_HISTORY_YEARS = 5;
+export const MAX_FACEBOOK_LOOKBACK_DAYS = MAX_FACEBOOK_HISTORY_YEARS * 366;
+
+export function getFacebookHistoryFloorMs(now = new Date()): number {
+  return Date.UTC(now.getUTCFullYear() - (MAX_FACEBOOK_HISTORY_YEARS - 1), 0, 1, 0, 0, 0, 0);
+}
+
 type PagedConversationsResponse = {
   data?: FacebookConversationNode[];
   paging?: {
@@ -442,9 +450,13 @@ async function upsertMessengerConversationsBatch(params: {
     onError,
   } = params;
 
+  const historyFloorMs = getFacebookHistoryFloorMs();
+  const effectiveConvCutoffMs =
+    cutoffMs !== null ? Math.max(cutoffMs, historyFloorMs) : historyFloorMs;
+
   const eligibleConvs = conversations.filter((conv) => {
     const convUpdated = parseCreatedAt(conv.updated_time);
-    if (cutoffMs !== null && convUpdated && convUpdated.getTime() < cutoffMs) {
+    if (convUpdated && convUpdated.getTime() < effectiveConvCutoffMs) {
       return false;
     }
     return true;
@@ -486,6 +498,7 @@ async function upsertMessengerConversationsBatch(params: {
   for (const conv of enrichedConvs) {
     const mapped = mapFacebookConversationLead(conv, pageId);
     if (!mapped || !mapped.phone) continue;
+    if (mapped.createdAt && mapped.createdAt.getTime() < historyFloorMs) continue;
 
     const msgReferral = mapped.attrs.psid
       ? referralsByPsid.get(mapped.attrs.psid) ?? null
@@ -609,7 +622,11 @@ async function upsertMessengerConversationsBatch(params: {
 }
 
 export async function syncFacebookLeads(options?: { projectId?: string; recentDays?: number }): Promise<SyncLeadsResult> {
-  const cutoffMs = options?.recentDays ? Date.now() - options.recentDays * 86_400_000 : null;
+  const historyFloorMs = getFacebookHistoryFloorMs();
+  const cutoffMs = options?.recentDays
+    ? Math.max(Date.now() - options.recentDays * 86_400_000, historyFloorMs)
+    : null;
+  const minLeadCreatedAtMs = cutoffMs ?? historyFloorMs;
   const recentPushThresholdMs = Date.now() - 48 * 3_600_000;
   const tag = syncScopeTag(options?.projectId);
   const config = getFacebookConfig();
@@ -757,7 +774,7 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
 
             for (const facebookLead of formLeads) {
               const leadCreatedAt = parseCreatedAt(facebookLead.created_time);
-              if (cutoffMs !== null && leadCreatedAt && leadCreatedAt.getTime() < cutoffMs) {
+              if (leadCreatedAt && leadCreatedAt.getTime() < minLeadCreatedAtMs) {
                 continue;
               }
               const adId = optionalText(facebookLead.ad_id);
@@ -1007,7 +1024,7 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
 
           for (const comment of comments) {
             const cmtCreated = parseCreatedAt(comment.created_time);
-            if (cutoffMs !== null && cmtCreated && cmtCreated.getTime() < cutoffMs) {
+            if (cmtCreated && cmtCreated.getTime() < minLeadCreatedAtMs) {
               continue;
             }
             const mapped = mapFacebookCommentLead(comment, pageId, {
@@ -1183,8 +1200,11 @@ export async function backfillFacebookMessagesBatch(
   }
 
   const pagesPerStep = Math.min(Math.max(input?.pagesPerStep ?? 1, 1), 6);
-  const cutoffMs =
+  const historyFloorMs = getFacebookHistoryFloorMs();
+  const requestedCutoffMs =
     input?.sinceDays && input.sinceDays > 0 ? Date.now() - input.sinceDays * 86_400_000 : null;
+  const cutoffMs =
+    requestedCutoffMs !== null ? Math.max(requestedCutoffMs, historyFloorMs) : historyFloorMs;
   const tag = syncScopeTag(input?.projectId);
 
   const db = getDb();

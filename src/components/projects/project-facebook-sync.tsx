@@ -195,7 +195,7 @@ export function ProjectFacebookSync({
               title={
                 activePageCount === 0
                   ? "Dự án chưa có fanpage đang bật"
-                  : "Lật trang quét toàn bộ tin nhắn cũ trong hộp thư Fanpage theo từng đợt"
+                  : "Lật trang quét tin nhắn cũ (tối đa 5 năm gần nhất) trong hộp thư Fanpage theo từng đợt"
               }
               onClick={() => void runBackfill()}
             >

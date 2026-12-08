@@ -15,6 +15,7 @@ import {
 } from "@/lib/facebook/sync-insights";
 import {
   backfillFacebookMessagesBatch,
+  MAX_FACEBOOK_LOOKBACK_DAYS,
   syncFacebookLeads,
   type BackfillMessagesBatchResult,
   type SyncLeadsResult,
@@ -143,7 +144,7 @@ const backfillInputSchema = z
     projectId: z.string().uuid().optional(),
     cursors: z.record(z.string(), z.string().nullable()).optional(),
     pagesPerStep: z.number().int().min(1).max(6).optional(),
-    sinceDays: z.number().int().min(1).max(3650).nullable().optional(),
+    sinceDays: z.number().int().min(1).max(MAX_FACEBOOK_LOOKBACK_DAYS).nullable().optional(),
     runId: z.string().uuid().optional(),
   })
   .optional();

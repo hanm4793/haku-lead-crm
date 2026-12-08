@@ -20,6 +20,7 @@ vi.mock("@/lib/facebook/sync-insights", () => ({
 }));
 vi.mock("@/lib/facebook/sync-leads", () => ({
   backfillFacebookMessagesBatch: mocks.backfillFacebookMessagesBatch,
+  MAX_FACEBOOK_LOOKBACK_DAYS: 5 * 366,
   syncFacebookLeads: mocks.syncFacebookLeads,
 }));
 vi.mock("@/lib/facebook/webhook", () => ({
