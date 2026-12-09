@@ -52,6 +52,8 @@ export default async function Page() {
   const catalog = reference ? catalogOptionsFromReference(reference) : DEFAULT_LEAD_CATALOG;
   const assignees = reference?.assignees ?? [];
   const attrFields = reference?.attrFields ?? [];
+  const campaignOptions = reference?.campaigns ?? [];
+  const adAccountOptions = reference?.adAccounts ?? [];
 
   const fanpageOptions = facebookPages
     .filter((page) => page.active && isPageVisible(viewer, page.facebookPageId))
@@ -65,6 +67,8 @@ export default async function Page() {
       <ReportsPage
         initialSummary={initialSummary}
         fanpageOptions={fanpageOptions}
+        campaignOptions={campaignOptions}
+        adAccountOptions={adAccountOptions}
         assignees={assignees}
         catalog={catalog}
         attrFields={attrFields}

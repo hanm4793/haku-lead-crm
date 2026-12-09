@@ -31,6 +31,11 @@ export function canOpenMarketingLinks(role: UserRole): boolean {
   return canViewMarketing(role);
 }
 
+/** Xem mã Tài khoản quảng cáo (`act_...`) trên lịch sử điểm chạm Lead và lọc Lead theo TKQC — chỉ super admin. */
+export function canFilterByAdAccount(role: UserRole): boolean {
+  return canOpenMarketingLinks(role);
+}
+
 /** Sinh tệp khách hàng (Audience) theo dự án/fanpage và đẩy ngược lên Facebook / xuất tệp Ads. */
 export function canManageAudiences(role: UserRole): boolean {
   return role === "SUPER_ADMIN";

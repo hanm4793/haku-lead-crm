@@ -47,7 +47,7 @@ export default async function Page() {
   const projectId = viewer.activeProjectId ?? undefined;
   const now = new Date();
   const [initialData, facebookPages, reference] = await Promise.all([
-    queryLeadPage({ ...INITIAL_REQUEST, now }, viewer),
+    queryLeadPage({ ...INITIAL_REQUEST, includeAttrs: true, now }, viewer),
     projectId
       ? listFacebookPages({ projectId })
       : viewer.role === "SUPER_ADMIN"
@@ -58,6 +58,10 @@ export default async function Page() {
   const catalog = reference ? catalogOptionsFromReference(reference) : DEFAULT_LEAD_CATALOG;
   const assignees = reference?.assignees ?? [];
   const attrFields = reference?.attrFields ?? [];
+  const campaignOptions = reference?.campaigns ?? [];
+  const adAccountOptions = reference?.adAccounts ?? [];
+  const effectiveInitialRequest: LeadSearchInput =
+    attrFields.length > 0 ? { ...INITIAL_REQUEST, includeAttrs: true } : INITIAL_REQUEST;
 
   const fanpageOptions = facebookPages
     .filter((page) => page.active && isPageVisible(viewer, page.facebookPageId))
@@ -70,8 +74,10 @@ export default async function Page() {
     <NowProvider value={now.toISOString()}>
       <LeadsPage
         initialData={initialData}
-        initialRequest={INITIAL_REQUEST}
+        initialRequest={effectiveInitialRequest}
         fanpageOptions={fanpageOptions}
+        campaignOptions={campaignOptions}
+        adAccountOptions={adAccountOptions}
         assignees={assignees}
         catalog={catalog}
         editor={{ role: viewer.role, appUserId: viewer.appUserId, fullName: viewer.fullName }}

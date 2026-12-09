@@ -165,6 +165,67 @@ export async function notifyNewFacebookLeads(
 }
 
 /**
+ * 1A-bis. Thông báo khi khách cũ chủ động để lại SĐT lại từ quảng cáo / chiến dịch mới:
+ * - Gửi trực tiếp cho Sale đang phụ trách lead (`canReceiveLeadPush` khớp `STAFF` có `assigneeId === appUserId`),
+ *   đồng thời gửi cho Partner Admin / Super Admin quản lý Fanpage đó để giám sát.
+ */
+export async function notifyReturningLeadReengaged(
+  items: readonly {
+    leadId: string;
+    name: string | null;
+    phone: string;
+    assigneeId: string | null;
+    projectId: string | null;
+    pageId: string | null;
+    pageName?: string | null;
+    campaignName?: string | null;
+  }[],
+): Promise<void> {
+  if (!ensureVapidConfigured() || items.length === 0) return;
+
+  const recipients = await listActivePushRecipients();
+  if (recipients.length === 0) return;
+
+  await Promise.all(
+    recipients.map(async (recipient) => {
+      const subs = recipient.subscriptions.filter((s) => s.notifyNewLead);
+      if (subs.length === 0) return;
+
+      const visible = items.filter((item) =>
+        canReceiveLeadPush(recipient, {
+          assigneeId: item.assigneeId,
+          facebookPageId: item.pageId,
+          source: "FACEBOOK",
+          projectId: item.projectId,
+        }),
+      );
+      if (visible.length === 0) return;
+
+      for (const item of visible.slice(0, 5)) {
+        const customerLabel = item.name?.trim() || "Khách hàng cũ";
+        const campaignSuffix = item.campaignName
+          ? ` · Chiến dịch: ${item.campaignName}`
+          : item.pageName
+            ? ` · ${item.pageName}`
+            : "";
+        const isDirectAssignee =
+          Boolean(item.assigneeId) && item.assigneeId === recipient.appUserId;
+
+        await sendPushToSubscriptions(subs, {
+          title: isDirectAssignee
+            ? "🔔 Khách của bạn vừa để lại SĐT lại!"
+            : "🔔 Khách cũ đăng ký lại từ QC mới",
+          body: `${customerLabel} (${item.phone})${campaignSuffix} — gọi lại ngay!`,
+          url: `/leads?leadId=${item.leadId}`,
+          tag: `reengage-${item.leadId}-${Date.now()}`,
+          requireInteraction: isDirectAssignee,
+        });
+      }
+    }),
+  );
+}
+
+/**
  * 1B. Thông báo khi một Lead được giao cho nhân sự phụ trách.
  */
 export async function notifyLeadAssigned(input: {

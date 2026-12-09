@@ -24,9 +24,11 @@ export function mergeLeadWithDetail(base: Lead | null, detail: Lead | null | und
     costPerLead: detail.costPerLead ?? base.costPerLead,
     facebookPageId: detail.facebookPageId ?? base.facebookPageId,
     facebookPageName: detail.facebookPageName ?? base.facebookPageName ?? null,
+    lastAdTouchAt: detail.lastAdTouchAt ?? base.lastAdTouchAt ?? null,
     facebookAdId: detail.facebookAdId ?? base.facebookAdId ?? null,
     facebookCampaignId: detail.facebookCampaignId ?? base.facebookCampaignId ?? null,
     facebookAdAccountId: detail.facebookAdAccountId ?? base.facebookAdAccountId ?? null,
     facebookFormId: detail.facebookFormId ?? base.facebookFormId ?? null,
+    touchpoints: detail.touchpoints ?? base.touchpoints,
   };
 }

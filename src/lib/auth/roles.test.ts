@@ -11,6 +11,7 @@ import {
   canEditLead,
   canEditLeadProfile,
   canEmailAccount,
+  canFilterByAdAccount,
   canImportLeads,
   canManageAttrFields,
   canManageAttrFieldsInProject,
@@ -402,6 +403,9 @@ describe("AI", () => {
     expect(canOpenMarketingLinks("SUPER_ADMIN")).toBe(true);
     expect(canOpenMarketingLinks("PARTNER_ADMIN")).toBe(false);
     expect(canOpenMarketingLinks("STAFF")).toBe(false);
+    expect(canFilterByAdAccount("SUPER_ADMIN")).toBe(true);
+    expect(canFilterByAdAccount("PARTNER_ADMIN")).toBe(false);
+    expect(canFilterByAdAccount("STAFF")).toBe(false);
   });
 });
 

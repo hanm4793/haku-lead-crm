@@ -17,6 +17,7 @@ export const leadFiltersSchema = z.object({
   tab: z.enum(["ALL", "CHUA_LIEN_HE", "DA_LIEN_HE", "QUA_HAN"]).default("ALL"),
   dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
   dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
+  includeReengaged: z.boolean().optional(),
   sources: z.array(enumOf(SOURCE_OPTIONS.map((o) => o.value))).default([]),
   channelDetails: z.array(enumOf(CHANNEL_DETAIL_OPTIONS.map((o) => o.value))).default([]),
   brands: z.array(z.string().max(40)).default([]),
@@ -26,6 +27,8 @@ export const leadFiltersSchema = z.object({
   categories: z.array(enumOf([...CATEGORY_OPTIONS.map((o) => o.value), "CHUA_PHAN_LOAI"])).default([]),
   failReasons: z.array(enumOf(FAIL_REASON_OPTIONS.map((o) => o.value))).default([]),
   facebookPageIds: z.array(z.string().min(1).max(120)).default([]),
+  campaigns: z.array(z.string().min(1).max(250)).optional(),
+  adAccountIds: z.array(z.string().min(1).max(120)).optional(),
 });
 
 export const leadSearchSchema = z.object({

@@ -4,6 +4,7 @@ import * as React from "react";
 import { SlidersHorizontal } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { MultiSelect } from "@/components/ui/multi-select";
@@ -26,11 +27,26 @@ const toOptions = (values: readonly string[]) => values.map((v) => ({ value: v, 
 
 export type FanpageFilterOption = { value: string; label: string };
 
+function mergeSelectedOptions(
+  base: readonly FanpageFilterOption[],
+  selected?: readonly string[],
+): FanpageFilterOption[] {
+  if (!selected?.length) return [...base];
+  const known = new Set(base.map((o) => o.value));
+  const extra = selected
+    .filter((val) => !known.has(val))
+    .map((val) => ({ value: val, label: val }));
+  return extra.length > 0 ? [...extra, ...base] : [...base];
+}
+
 export function LeadFilterPopover({
   filters,
   onChange,
   onReset,
   fanpageOptions = [],
+  campaignOptions = [],
+  adAccountOptions = [],
+  canFilterAdAccounts = false,
   assigneeOptions,
   catalog = DEFAULT_LEAD_CATALOG,
   compactTrigger = false,
@@ -39,6 +55,9 @@ export function LeadFilterPopover({
   onChange: (patch: Partial<LeadFilters>) => void;
   onReset: () => void;
   fanpageOptions?: FanpageFilterOption[];
+  campaignOptions?: FanpageFilterOption[];
+  adAccountOptions?: FanpageFilterOption[];
+  canFilterAdAccounts?: boolean;
   assigneeOptions?: string[];
   /** Danh mục brand / sản phẩm / location và nhãn theo project. */
   catalog?: LeadCatalogOptions;
@@ -127,6 +146,26 @@ export function LeadFilterPopover({
           searchable={fanpageOptions.length > 6}
         />
       </Field>
+      {(campaignOptions.length > 0 || (filters.campaigns?.length ?? 0) > 0) && (
+        <Field label="Chiến dịch QC (mọi đợt tương tác)">
+          <MultiSelect
+            options={mergeSelectedOptions(campaignOptions, filters.campaigns)}
+            selected={filters.campaigns ?? []}
+            onChange={(v) => onChange({ campaigns: v })}
+            searchable
+          />
+        </Field>
+      )}
+      {canFilterAdAccounts && (adAccountOptions.length > 0 || (filters.adAccountIds?.length ?? 0) > 0) && (
+        <Field label="Tài khoản QC (TKQC)">
+          <MultiSelect
+            options={mergeSelectedOptions(adAccountOptions, filters.adAccountIds)}
+            selected={filters.adAccountIds ?? []}
+            onChange={(v) => onChange({ adAccountIds: v })}
+            searchable={adAccountOptions.length > 6}
+          />
+        </Field>
+      )}
       <Field label={labels.brand}>
         <MultiSelect
           options={catalog.brands.map((b) => ({ value: b.code, label: b.name }))}
@@ -148,6 +187,23 @@ export function LeadFilterPopover({
           onChange={(v) => onChange({ locations: v })}
         />
       </Field>
+      <div className="sm:col-span-2">
+        <label className="flex cursor-pointer touch-manipulation items-start gap-2.5 rounded-lg border border-border/80 bg-slate-50/70 px-3 py-2.5 text-xs">
+          <Checkbox
+            checked={filters.includeReengaged !== false}
+            onCheckedChange={(checked) => onChange({ includeReengaged: Boolean(checked) })}
+            className="mt-0.5"
+          />
+          <span className="space-y-0.5 leading-snug">
+            <span className="block font-medium text-slate-800">
+              Bao gồm khách cũ tương tác QC / để lại SĐT lại trong kỳ
+            </span>
+            <span className="block text-[11px] text-muted-foreground">
+              Giữ nguyên ngày tạo lần đầu của Lead nhưng vẫn hiển thị khách ở đợt chạy QC mới (tổng vẫn chỉ tính 1 Lead).
+            </span>
+          </span>
+        </label>
+      </div>
     </div>
   );
 

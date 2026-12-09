@@ -190,6 +190,50 @@ const CATEGORY_PRIORITY: Record<LeadCategory, number> = {
 };
 
 /**
+ * Đếm nhanh 4 chỉ số thống kê của một tập Lead đã tiền xử lý `(phoneLocal, email)` mà không tốn CPU băm SHA-256 hay tách chuỗi tên/ngày.
+ * Dùng cho màn danh sách `listAudienceSegments` khi có hàng chục tệp KH x 40.000+ lead.
+ */
+export function countPrecomputedAudienceStats(
+  items: ReadonlyArray<{ phoneLocal: string | null; email: string | null }>,
+): {
+  totalMatchedLeads: number;
+  uniqueContacts: number;
+  validPhones: number;
+  validEmails: number;
+} {
+  const phonesByKey = new Map<string, boolean>();
+  const emailsByKey = new Map<string, boolean>();
+
+  for (const item of items) {
+    if (!item.phoneLocal && !item.email) continue;
+    const key = item.phoneLocal ? `p:${item.phoneLocal}` : `e:${item.email}`;
+    if (!phonesByKey.has(key)) {
+      phonesByKey.set(key, Boolean(item.phoneLocal));
+      emailsByKey.set(key, Boolean(item.email));
+    } else {
+      if (item.phoneLocal) phonesByKey.set(key, true);
+      if (item.email) emailsByKey.set(key, true);
+    }
+  }
+
+  let validPhones = 0;
+  let validEmails = 0;
+  for (const hasPhone of phonesByKey.values()) {
+    if (hasPhone) validPhones += 1;
+  }
+  for (const hasEmail of emailsByKey.values()) {
+    if (hasEmail) validEmails += 1;
+  }
+
+  return {
+    totalMatchedLeads: items.length,
+    uniqueContacts: phonesByKey.size,
+    validPhones,
+    validEmails,
+  };
+}
+
+/**
  * Khử trùng lặp danh sách Lead (khi gộp nhiều Fanpage hoặc khách để lại thông tin nhiều lần)
  * và chuẩn hóa từng liên hệ để sẵn sàng đẩy lên Facebook / Google / TikTok / Zalo.
  */

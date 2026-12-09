@@ -54,6 +54,7 @@ import {
   canCreateLead,
   canEditLead,
   canEditLeadProfile,
+  canFilterByAdAccount,
   canImportLeads,
   canOpenMarketingLinks,
   type UserRole,
@@ -95,6 +96,8 @@ export function LeadsPage({
   initialData,
   initialRequest,
   fanpageOptions = [],
+  campaignOptions = [],
+  adAccountOptions = [],
   assignees = [],
   catalog = DEFAULT_LEAD_CATALOG,
   attrFields = NO_ATTR_FIELDS,
@@ -103,6 +106,8 @@ export function LeadsPage({
   initialData: LeadPage;
   initialRequest: LeadSearchInput;
   fanpageOptions?: FanpageFilterOption[];
+  campaignOptions?: FanpageFilterOption[];
+  adAccountOptions?: FanpageFilterOption[];
   assignees?: string[];
   catalog?: LeadCatalogOptions;
   attrFields?: AttrFieldRow[];
@@ -183,6 +188,8 @@ export function LeadsPage({
       const params = new URLSearchParams(window.location.search);
       const pageParam = params.get("page")?.trim();
       const searchParam = params.get("search")?.trim();
+      const campaignParam = params.get("campaign")?.trim();
+      const adAccountParam = params.get("adAccount")?.trim();
       const leadIdParam = params.get("leadId")?.trim();
       const detailTabParam = params.get("detailTab")?.trim();
       if (leadIdParam) {
@@ -216,6 +223,12 @@ export function LeadsPage({
       }
       if (searchParam) {
         nextPatch.search = searchParam;
+      }
+      if (campaignParam) {
+        nextPatch.campaigns = [campaignParam];
+      }
+      if (adAccountParam && (!editor || canFilterByAdAccount(editor.role))) {
+        nextPatch.adAccountIds = [adAccountParam];
       }
       if (Object.keys(nextPatch).length > 0) {
         setFilters(nextPatch);
@@ -286,6 +299,7 @@ export function LeadsPage({
   const allowImport = editor ? canImportLeads(editor.role) : true;
   const allowAssign = editor ? canAssignLead(editor.role) : true;
   const allowMarketingLinks = editor ? canOpenMarketingLinks(editor.role) : true;
+  const allowAdAccountFilter = editor ? canFilterByAdAccount(editor.role) : true;
   const { detailLead, logs: selectedLogs, loading: logsLoading, reload: reloadLogs } = useLeadLogs(selectedId);
 
   // Nạp sẵn chi tiết của Lead Trước / Tiếp ở hậu cảnh khi đang mở popup để bấm chuyển trang là có ngay.
@@ -632,6 +646,9 @@ export function LeadsPage({
             <LeadFilterPopover
               filters={filters}
               fanpageOptions={fanpageOptions}
+              campaignOptions={campaignOptions}
+              adAccountOptions={adAccountOptions}
+              canFilterAdAccounts={allowAdAccountFilter}
               assigneeOptions={assignees}
               catalog={catalog}
               onChange={setFilters}
@@ -759,6 +776,9 @@ export function LeadsPage({
             <LeadFilterPopover
               filters={filters}
               fanpageOptions={fanpageOptions}
+              campaignOptions={campaignOptions}
+              adAccountOptions={adAccountOptions}
+              canFilterAdAccounts={allowAdAccountFilter}
               assigneeOptions={assignees}
               catalog={catalog}
               onChange={setFilters}

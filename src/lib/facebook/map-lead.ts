@@ -496,6 +496,10 @@ export type MappedMessengerLead = {
   createdAt: Date | undefined;
   careNote: string | null;
   attrs: Record<string, string>;
+  /** ID tin nhắn cụ thể chứa SĐT gần nhất của khách (dùng định danh điểm chạm `msg:<id>`). */
+  phoneMessageId?: string | null;
+  /** Nội dung nguyên bản của tin nhắn chứa SĐT gần nhất. */
+  phoneMessageText?: string | null;
   /** True nếu khách chỉ mới có tin nhắn tóm tắt Form tự động của Meta, chưa nhắn câu hỏi thêm. */
   isOnlyFormEcho?: boolean;
 };
@@ -605,6 +609,8 @@ export function mapFacebookConversationLead(
     createdAt,
     careNote: summaryText ? `[Messenger] ${summaryText}` : null,
     attrs,
+    phoneMessageId: phoneMessage?.id ?? null,
+    phoneMessageText: phoneMessage?.message?.trim() ?? null,
     isOnlyFormEcho,
   };
 }

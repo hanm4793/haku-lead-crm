@@ -16,8 +16,14 @@ import {
   resolveActiveFacebookPageIds,
 } from "@/lib/db/facebook-pages-repo";
 import { getDefaultProject } from "@/lib/db/project-repo";
-import { notifyNewFacebookLeads } from "@/lib/push/web-push";
+import { notifyNewFacebookLeads, notifyReturningLeadReengaged } from "@/lib/push/web-push";
 import { FacebookGraphError, graphGet, graphGetAllData } from "./graph-client";
+import {
+  buildReengagementActivityMessage,
+  recordLeadTouchpoint,
+  resolveTouchpointAdMeta,
+  shouldTriggerLeadReengagement,
+} from "./touchpoints";
 import {
   extractAdCreativeDetails,
   resolveLeadAdContent,
@@ -395,8 +401,18 @@ function createLeadDedupHelpers(db: ReturnType<typeof getDb>) {
         channelDetail: leads.channelDetail,
         name: leads.name,
         phone: leads.phone,
+        contactStatus: leads.contactStatus,
+        category: leads.category,
+        contactCount: leads.contactCount,
+        assigneeId: leads.assigneeId,
+        projectId: leads.projectId,
+        createdAt: leads.createdAt,
+        lastAdTouchAt: leads.lastAdTouchAt,
+        lastContactAt: leads.lastContactAt,
         campaign: leads.campaign,
         adContent: leads.adContent,
+        facebookAdId: leads.facebookAdId,
+        facebookCampaignId: leads.facebookCampaignId,
         facebookFormId: leads.facebookFormId,
         careNote: leads.careNote,
         attrs: leads.attrs,
@@ -432,6 +448,17 @@ async function upsertMessengerConversationsBatch(params: {
     pageName: string | null;
     createdAt: Date | undefined;
   }) => void;
+  onReengaged?: (lead: {
+    leadId: string;
+    name: string | null;
+    phone: string;
+    assigneeId: string | null;
+    projectId: string | null;
+    pageId: string;
+    pageName: string | null;
+    campaignName: string | null;
+    touchedAt: Date | undefined;
+  }) => void;
   onUpdated: () => void;
   onError: (error: unknown) => void;
 }) {
@@ -446,6 +473,7 @@ async function upsertMessengerConversationsBatch(params: {
     withPhoneLock,
     findExistingLead,
     onImported,
+    onReengaged,
     onUpdated,
     onError,
   } = params;
@@ -509,6 +537,19 @@ async function upsertMessengerConversationsBatch(params: {
       mapped.attrs._ad_creative_v1 = "1";
     }
 
+    const msgAdContent = msgReferral
+      ? msgReferral.resolvedAdContent ?? msgReferral.adTitle ?? null
+      : null;
+    const msgAdMeta = await resolveTouchpointAdMeta(db, {
+      facebookAdId: msgReferral?.adId ?? null,
+      facebookCampaignId: msgReferral?.campaignId ?? null,
+      campaignName: msgReferral?.campaignName ?? null,
+      adContent: msgAdContent,
+    });
+    const touchpointKey = mapped.phoneMessageId
+      ? `msg:${mapped.phoneMessageId}`
+      : `conv:${mapped.facebookLeadId}`;
+
     await withPhoneLock(pageId, mapped.phone, async () => {
       try {
         const existing = await findExistingLead(mapped.facebookLeadId, pageId, mapped.phone);
@@ -535,9 +576,46 @@ async function upsertMessengerConversationsBatch(params: {
               : undefined
             : mapped.name || undefined;
 
-          const msgAdContent = msgReferral
-            ? msgReferral.resolvedAdContent ?? msgReferral.adTitle ?? null
-            : null;
+          const tpResult = await recordLeadTouchpoint(db, {
+            leadId: existing.id,
+            touchpointKey,
+            channelDetail: "TIN_NHAN",
+            facebookPageId: pageId,
+            facebookLeadId: mapped.facebookLeadId,
+            facebookCampaignId: msgAdMeta.campaignId,
+            campaignName: msgAdMeta.campaignName,
+            facebookAdId: msgReferral?.adId ?? null,
+            adContent: msgAdMeta.adContent,
+            adAccountId: msgAdMeta.adAccountId,
+            postUrl: msgReferral?.postUrl ?? null,
+            rawMessage: mapped.isOnlyFormEcho ? null : (mapped.phoneMessageText ?? mapped.attrs.noi_dung_tin_nhan ?? null),
+            touchedAt: mapped.createdAt,
+          });
+
+          // Nếu lead Messenger này đồng bộ từ trước bản sửa ngày tạo (bị gắn ngày bắt đầu phiên chat thay vì ngày nhắn SĐT)
+          // và Sale chưa từng liên hệ, tự động chuẩn hóa lại `createdAt` đúng về thời điểm khách nhắn SĐT.
+          const isUnworkedSameThreadDateCorrection =
+            existing.facebookLeadId === mapped.facebookLeadId &&
+            existing.contactStatus === "CHUA_LIEN_HE" &&
+            (existing.contactCount ?? 0) === 0 &&
+            !existing.lastContactAt &&
+            Boolean(
+              mapped.createdAt &&
+                existing.createdAt &&
+                mapped.createdAt.getTime() > existing.createdAt.getTime(),
+            );
+
+          const reengaged =
+            !isUnworkedSameThreadDateCorrection &&
+            shouldTriggerLeadReengagement({
+              isNewTouchpoint: tpResult.inserted,
+              isOnlyFormEcho: mapped.isOnlyFormEcho,
+              isRealtimeWebhook: false,
+              touchedAt: mapped.createdAt,
+              existing,
+            });
+
+          const shouldOverwriteAttribution = reengaged || !existing.campaign;
 
           await db
             .update(leads)
@@ -545,15 +623,33 @@ async function upsertMessengerConversationsBatch(params: {
               ...(nextName ? { name: nextName } : {}),
               ...(nextPhone ? { phone: nextPhone } : {}),
               ...(nextCareNote !== undefined ? { careNote: nextCareNote } : {}),
-              ...(!existing.campaign && msgReferral?.campaignName
-                ? { campaign: msgReferral.campaignName }
+              ...(shouldOverwriteAttribution && msgAdMeta.campaignName
+                ? { campaign: msgAdMeta.campaignName }
                 : {}),
-              ...(!existing.adContent && msgAdContent ? { adContent: msgAdContent } : {}),
-              ...(msgReferral?.adId && !isCrossChannel
+              ...(shouldOverwriteAttribution && msgAdMeta.adContent
+                ? { adContent: msgAdMeta.adContent }
+                : !existing.adContent && msgAdMeta.adContent
+                  ? { adContent: msgAdMeta.adContent }
+                  : {}),
+              ...(msgReferral?.adId && (reengaged || !isCrossChannel || !existing.facebookAdId)
                 ? { facebookAdId: msgReferral.adId }
                 : {}),
-              ...(msgReferral?.campaignId && !isCrossChannel
-                ? { facebookCampaignId: msgReferral.campaignId }
+              ...(msgAdMeta.campaignId && (reengaged || !isCrossChannel || !existing.facebookCampaignId)
+                ? { facebookCampaignId: msgAdMeta.campaignId }
+                : {}),
+              ...(isUnworkedSameThreadDateCorrection && mapped.createdAt
+                ? {
+                    createdAt: mapped.createdAt,
+                    lastAdTouchAt: mapped.createdAt,
+                  }
+                : {}),
+              ...(reengaged
+                ? {
+                    contactStatus: "CHUA_LIEN_HE" as const,
+                    category: "CHUA_PHAN_LOAI" as const,
+                    failReason: null,
+                    ...(mapped.createdAt ? { lastAdTouchAt: mapped.createdAt } : {}),
+                  }
                 : {}),
               attrs: nextAttrs,
               ...(projectId ? { projectId } : {}),
@@ -561,13 +657,40 @@ async function upsertMessengerConversationsBatch(params: {
               updatedAt: new Date(),
             })
             .where(eq(leads.id, existing.id));
+
+          if (reengaged) {
+            await db
+              .insert(activityLogs)
+              .values({
+                leadId: existing.id,
+                kind: "STATUS_CHANGE",
+                message: buildReengagementActivityMessage({
+                  channelDetail: "TIN_NHAN",
+                  campaignName: msgAdMeta.campaignName,
+                  adContent: msgAdMeta.adContent,
+                  previousContactStatus: existing.contactStatus ?? null,
+                  previousCategory: existing.category ?? null,
+                }),
+                actorName: "Facebook sync",
+              })
+              .catch(() => {});
+
+            onReengaged?.({
+              leadId: existing.id,
+              name: nextName ?? existing.name ?? mapped.name,
+              phone: nextPhone || mapped.phone,
+              assigneeId: existing.assigneeId ?? null,
+              projectId: projectId ?? existing.projectId ?? null,
+              pageId,
+              pageName,
+              campaignName: msgAdMeta.campaignName ?? existing.campaign ?? null,
+              touchedAt: mapped.createdAt,
+            });
+          }
+
           onUpdated();
           return;
         }
-
-        const msgAdContent = msgReferral
-          ? msgReferral.resolvedAdContent ?? msgReferral.adTitle ?? null
-          : null;
 
         const insertedId = await db.transaction(async (tx) => {
           const [inserted] = await tx
@@ -580,13 +703,15 @@ async function upsertMessengerConversationsBatch(params: {
               facebookLeadId: mapped.facebookLeadId,
               facebookPageId: pageId,
               ...(msgReferral?.adId ? { facebookAdId: msgReferral.adId } : {}),
-              ...(msgReferral?.campaignId
-                ? { facebookCampaignId: msgReferral.campaignId }
+              ...(msgAdMeta.campaignId
+                ? { facebookCampaignId: msgAdMeta.campaignId }
                 : {}),
-              ...(msgReferral?.campaignName ? { campaign: msgReferral.campaignName } : {}),
-              ...(msgAdContent ? { adContent: msgAdContent } : {}),
+              ...(msgAdMeta.campaignName ? { campaign: msgAdMeta.campaignName } : {}),
+              ...(msgAdMeta.adContent ? { adContent: msgAdMeta.adContent } : {}),
               projectId,
-              ...(mapped.createdAt ? { createdAt: mapped.createdAt } : {}),
+              ...(mapped.createdAt
+                ? { createdAt: mapped.createdAt, lastAdTouchAt: mapped.createdAt }
+                : {}),
               careNote: mapped.careNote ?? "",
               attrs: mapped.attrs,
             })
@@ -595,6 +720,22 @@ async function upsertMessengerConversationsBatch(params: {
           if (!inserted) {
             throw new Error(`Could not insert Messenger lead ${mapped.facebookLeadId}`);
           }
+
+          await recordLeadTouchpoint(tx, {
+            leadId: inserted.id,
+            touchpointKey,
+            channelDetail: "TIN_NHAN",
+            facebookPageId: pageId,
+            facebookLeadId: mapped.facebookLeadId,
+            facebookCampaignId: msgAdMeta.campaignId,
+            campaignName: msgAdMeta.campaignName,
+            facebookAdId: msgReferral?.adId ?? null,
+            adContent: msgAdMeta.adContent,
+            adAccountId: msgAdMeta.adAccountId,
+            postUrl: msgReferral?.postUrl ?? null,
+            rawMessage: mapped.isOnlyFormEcho ? null : (mapped.phoneMessageText ?? mapped.attrs.noi_dung_tin_nhan ?? null),
+            touchedAt: mapped.createdAt,
+          });
 
           await tx.insert(activityLogs).values({
             leadId: inserted.id,
@@ -667,6 +808,16 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
     phone: string;
     pageId: string;
     pageName: string | null;
+  }[] = [];
+  const reengagedLeads: {
+    leadId: string;
+    name: string | null;
+    phone: string;
+    assigneeId: string | null;
+    projectId: string | null;
+    pageId: string;
+    pageName: string | null;
+    campaignName: string | null;
   }[] = [];
 
   function recordError(error: unknown) {
@@ -813,6 +964,17 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                 mapped.attrs._ad_creative_v1 = "1";
               }
 
+              const formCreatedAt = parseCreatedAt(facebookLead.created_time);
+              const resolvedCampaignId =
+                optionalText(facebookLead.campaign_id) ?? adMeta?.campaignId ?? null;
+              const formAdMeta = await resolveTouchpointAdMeta(db, {
+                facebookAdId: adId,
+                facebookCampaignId: resolvedCampaignId,
+                campaignName: mapped.campaign,
+                adContent: mapped.adContent,
+              });
+              const formTouchpointKey = `form:${facebookLead.id}`;
+
               await withPhoneLock(pageId, mapped.phone, async () => {
                 try {
                   const existing = await findExistingLead(facebookLead.id, pageId, mapped.phone);
@@ -826,47 +988,122 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                     Boolean(existing?.name?.trim()) &&
                     existing?.name?.trim() !== "Khách bình luận Facebook";
 
+                  const effectiveCampaignName = formAdMeta.campaignName ?? mapped.campaign;
+                  const effectiveAdContent = formAdMeta.adContent ?? mapped.adContent;
+                  const effectiveCampaignId = formAdMeta.campaignId ?? resolvedCampaignId;
+
                   const facebookMetadata = {
                     ...(!shouldKeepExistingName && mapped.name !== null ? { name: mapped.name } : {}),
-                    ...(mapped.campaign !== null ? { campaign: mapped.campaign } : {}),
-                    ...(mapped.adContent !== null ? { adContent: mapped.adContent } : {}),
+                    ...(effectiveCampaignName !== null ? { campaign: effectiveCampaignName } : {}),
+                    ...(effectiveAdContent !== null ? { adContent: effectiveAdContent } : {}),
                     ...(projectId ? { projectId } : {}),
                     ...(hasAttrs ? { attrs: { ...(existing?.attrs ?? {}), ...mapped.attrs } } : {}),
                     facebookFormId: form.id,
                     facebookPageId: pageId,
                     facebookAdId: adId,
                     facebookAdsetId: optionalText(facebookLead.adset_id),
-                    facebookCampaignId:
-                      optionalText(facebookLead.campaign_id) ?? adMeta?.campaignId ?? null,
+                    facebookCampaignId: effectiveCampaignId,
                   };
 
                   if (existing) {
+                    const tpResult = await recordLeadTouchpoint(db, {
+                      leadId: existing.id,
+                      touchpointKey: formTouchpointKey,
+                      channelDetail: "FORM",
+                      facebookPageId: pageId,
+                      facebookLeadId: facebookLead.id,
+                      facebookFormId: form.id,
+                      facebookCampaignId: effectiveCampaignId,
+                      campaignName: effectiveCampaignName,
+                      facebookAdsetId: optionalText(facebookLead.adset_id),
+                      facebookAdId: adId,
+                      adContent: effectiveAdContent,
+                      adAccountId: formAdMeta.adAccountId,
+                      postUrl: adMeta?.postUrl ?? null,
+                      touchedAt: formCreatedAt,
+                    });
+
+                    const reengaged =
+                      isCrossLead &&
+                      shouldTriggerLeadReengagement({
+                        isNewTouchpoint: tpResult.inserted,
+                        isRealtimeWebhook: false,
+                        touchedAt: formCreatedAt,
+                        existing,
+                      });
+
                     const needsPhoneUpdate =
                       Boolean(mapped.phone) &&
                       existing.phone !== undefined &&
                       existing.phone !== mapped.phone;
-                    if (cutoffMs === null || isCrossLead || (!existing.phone && mapped.phone) || needsPhoneUpdate) {
+                    if (
+                      reengaged ||
+                      cutoffMs === null ||
+                      isCrossLead ||
+                      (!existing.phone && mapped.phone) ||
+                      needsPhoneUpdate
+                    ) {
                       await db
                         .update(leads)
                         .set({
                           ...facebookMetadata,
                           ...(needsPhoneUpdate ? { phone: mapped.phone } : {}),
+                          ...(reengaged
+                            ? {
+                                contactStatus: "CHUA_LIEN_HE" as const,
+                                category: "CHUA_PHAN_LOAI" as const,
+                                failReason: null,
+                                ...(formCreatedAt ? { lastAdTouchAt: formCreatedAt } : {}),
+                              }
+                            : {}),
                           updatedAt: new Date(),
                         })
                         .where(eq(leads.id, existing.id));
                     }
+
+                    if (reengaged) {
+                      await db
+                        .insert(activityLogs)
+                        .values({
+                          leadId: existing.id,
+                          kind: "STATUS_CHANGE",
+                          message: buildReengagementActivityMessage({
+                            channelDetail: "FORM",
+                            campaignName: effectiveCampaignName,
+                            adContent: effectiveAdContent,
+                            previousContactStatus: existing.contactStatus ?? null,
+                            previousCategory: existing.category ?? null,
+                          }),
+                          actorName: "Facebook sync",
+                        })
+                        .catch(() => {});
+
+                      if (!formCreatedAt || formCreatedAt.getTime() >= recentPushThresholdMs) {
+                        reengagedLeads.push({
+                          leadId: existing.id,
+                          name: (!shouldKeepExistingName && mapped.name) || existing.name || null,
+                          phone: mapped.phone || existing.phone || "Chưa có SĐT",
+                          assigneeId: existing.assigneeId ?? null,
+                          projectId: projectId ?? existing.projectId ?? null,
+                          pageId,
+                          pageName: pageAuth.name ?? null,
+                          campaignName: effectiveCampaignName ?? existing.campaign ?? null,
+                        });
+                      }
+                    }
+
                     counts.updated += 1;
                     byChannel.form += 1;
                     return;
                   }
 
-                  const createdAt = parseCreatedAt(facebookLead.created_time);
+                  const createdAt = formCreatedAt;
                   const insertedId = await db.transaction(async (tx) => {
                     const [inserted] = await tx
                       .insert(leads)
                       .values({
                         ...facebookMetadata,
-                        ...(createdAt ? { createdAt } : {}),
+                        ...(createdAt ? { createdAt, lastAdTouchAt: createdAt } : {}),
                         phone: mapped.phone,
                         source: "FACEBOOK",
                         channelDetail: "FORM",
@@ -884,6 +1121,23 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                     if (!inserted) {
                       throw new Error(`Could not insert Facebook lead ${facebookLead.id}`);
                     }
+
+                    await recordLeadTouchpoint(tx, {
+                      leadId: inserted.id,
+                      touchpointKey: formTouchpointKey,
+                      channelDetail: "FORM",
+                      facebookPageId: pageId,
+                      facebookLeadId: facebookLead.id,
+                      facebookFormId: form.id,
+                      facebookCampaignId: effectiveCampaignId,
+                      campaignName: effectiveCampaignName,
+                      facebookAdsetId: optionalText(facebookLead.adset_id),
+                      facebookAdId: adId,
+                      adContent: effectiveAdContent,
+                      adAccountId: formAdMeta.adAccountId,
+                      postUrl: adMeta?.postUrl ?? null,
+                      touchedAt: createdAt,
+                    });
 
                     await tx.insert(activityLogs).values({
                       leadId: inserted.id,
@@ -964,6 +1218,20 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
               });
             }
           },
+          onReengaged: (lead) => {
+            if (!lead.touchedAt || lead.touchedAt.getTime() >= recentPushThresholdMs) {
+              reengagedLeads.push({
+                leadId: lead.leadId,
+                name: lead.name,
+                phone: lead.phone,
+                assigneeId: lead.assigneeId,
+                projectId: lead.projectId,
+                pageId: lead.pageId,
+                pageName: lead.pageName,
+                campaignName: lead.campaignName,
+              });
+            }
+          },
           onUpdated: () => {
             counts.updated += 1;
             byChannel.message += 1;
@@ -1034,6 +1302,8 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
             });
             if (!mapped || !mapped.phone) continue;
 
+            const cmtTouchpointKey = `cmt:${mapped.facebookLeadId}`;
+
             await withPhoneLock(pageId, mapped.phone, async () => {
               try {
                 const existing = await findExistingLead(mapped.facebookLeadId, pageId, mapped.phone);
@@ -1050,13 +1320,42 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                       : undefined
                     : mapped.name || undefined;
 
+                  const tpResult = await recordLeadTouchpoint(db, {
+                    leadId: existing.id,
+                    touchpointKey: cmtTouchpointKey,
+                    channelDetail: "COMMENT",
+                    facebookPageId: pageId,
+                    facebookLeadId: mapped.facebookLeadId,
+                    adContent: mapped.adContent ?? null,
+                    postUrl: post.permalink_url ?? null,
+                    rawMessage: mapped.attrs.noi_dung_comment ?? null,
+                    touchedAt: mapped.createdAt,
+                  });
+
+                  const reengaged =
+                    Boolean(existing.facebookLeadId !== mapped.facebookLeadId) &&
+                    shouldTriggerLeadReengagement({
+                      isNewTouchpoint: tpResult.inserted,
+                      isRealtimeWebhook: false,
+                      touchedAt: mapped.createdAt,
+                      existing,
+                    });
+
                   await db
                     .update(leads)
                     .set({
                       ...(nextName ? { name: nextName } : {}),
                       ...(nextPhone ? { phone: nextPhone } : {}),
-                      ...(!existing.adContent && mapped.adContent
+                      ...((reengaged || !existing.adContent) && mapped.adContent
                         ? { adContent: mapped.adContent }
+                        : {}),
+                      ...(reengaged
+                        ? {
+                            contactStatus: "CHUA_LIEN_HE" as const,
+                            category: "CHUA_PHAN_LOAI" as const,
+                            failReason: null,
+                            ...(mapped.createdAt ? { lastAdTouchAt: mapped.createdAt } : {}),
+                          }
                         : {}),
                       attrs: nextAttrs,
                       ...(projectId ? { projectId } : {}),
@@ -1064,6 +1363,37 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                       updatedAt: new Date(),
                     })
                     .where(eq(leads.id, existing.id));
+
+                  if (reengaged) {
+                    await db
+                      .insert(activityLogs)
+                      .values({
+                        leadId: existing.id,
+                        kind: "STATUS_CHANGE",
+                        message: buildReengagementActivityMessage({
+                          channelDetail: "COMMENT",
+                          adContent: mapped.adContent ?? null,
+                          previousContactStatus: existing.contactStatus ?? null,
+                          previousCategory: existing.category ?? null,
+                        }),
+                        actorName: "Facebook sync",
+                      })
+                      .catch(() => {});
+
+                    if (!mapped.createdAt || mapped.createdAt.getTime() >= recentPushThresholdMs) {
+                      reengagedLeads.push({
+                        leadId: existing.id,
+                        name: nextName ?? existing.name ?? mapped.name,
+                        phone: nextPhone || mapped.phone,
+                        assigneeId: existing.assigneeId ?? null,
+                        projectId: projectId ?? existing.projectId ?? null,
+                        pageId,
+                        pageName: pageAuth.name ?? null,
+                        campaignName: existing.campaign ?? null,
+                      });
+                    }
+                  }
+
                   counts.updated += 1;
                   byChannel.comment += 1;
                   return;
@@ -1080,7 +1410,9 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                       facebookLeadId: mapped.facebookLeadId,
                       facebookPageId: pageId,
                       projectId,
-                      ...(mapped.createdAt ? { createdAt: mapped.createdAt } : {}),
+                      ...(mapped.createdAt
+                        ? { createdAt: mapped.createdAt, lastAdTouchAt: mapped.createdAt }
+                        : {}),
                       adContent: mapped.adContent,
                       careNote: mapped.careNote ?? "",
                       attrs: mapped.attrs,
@@ -1090,6 +1422,18 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
                   if (!inserted) {
                     throw new Error(`Could not insert Comment lead ${mapped.facebookLeadId}`);
                   }
+
+                  await recordLeadTouchpoint(tx, {
+                    leadId: inserted.id,
+                    touchpointKey: cmtTouchpointKey,
+                    channelDetail: "COMMENT",
+                    facebookPageId: pageId,
+                    facebookLeadId: mapped.facebookLeadId,
+                    adContent: mapped.adContent ?? null,
+                    postUrl: post.permalink_url ?? null,
+                    rawMessage: mapped.attrs.noi_dung_comment ?? null,
+                    touchedAt: mapped.createdAt,
+                  });
 
                   await tx.insert(activityLogs).values({
                     leadId: inserted.id,
@@ -1158,6 +1502,11 @@ export async function syncFacebookLeads(options?: { projectId?: string; recentDa
     if (newlyImportedLeads.length > 0) {
       await notifyNewFacebookLeads(newlyImportedLeads).catch((err) => {
         console.error("[syncFacebookLeads] push notification failed:", err);
+      });
+    }
+    if (reengagedLeads.length > 0) {
+      await notifyReturningLeadReengaged(reengagedLeads).catch((err) => {
+        console.error("[syncFacebookLeads] returning lead push notification failed:", err);
       });
     }
 

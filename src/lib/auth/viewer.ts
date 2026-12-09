@@ -10,10 +10,12 @@ import {
   ACTIVE_PROJECT_COOKIE,
   listProjectIdsForUser,
   resolveActiveProject,
+  toProjectInfo,
   toProjectViewer,
 } from "@/lib/db/project-repo";
 import { appUsers, facebookPages, projects, userFacebookPages } from "@/lib/db/schema";
 import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import type { ProjectInfo } from "@/lib/types";
 
 export interface Viewer extends ViewerScope {
   fullName: string;
@@ -22,6 +24,8 @@ export interface Viewer extends ViewerScope {
   isDemo: boolean;
   /** Project được phép (membership). */
   projectIds: string[];
+  /** Danh sách ProjectInfo đã nạp sẵn trong bước xác thực để RootLayout & Switcher không phải query DB lần 2. */
+  accessibleProjects?: ProjectInfo[];
   /** Project mặc định (ưu tiên slug mặc định) để chọn nhanh không cần query lại DB. */
   defaultProjectId?: string | null;
   partnerId?: string | null;
@@ -130,7 +134,7 @@ async function provisionViewer(
       .where(eq(appUsers.authUserId, authUserId))
       .limit(1),
     db
-      .select({ id: projects.id, slug: projects.slug })
+      .select()
       .from(projects)
       .where(eq(projects.active, true))
       .orderBy(asc(projects.name)),
@@ -192,6 +196,7 @@ async function provisionViewer(
       appUserId: row.id,
       projectId: row.projectId,
       projectIds: activeProjects.map((p) => p.id),
+      accessibleProjects: activeProjects.map(toProjectInfo),
       defaultProjectId: defaultProject?.id ?? null,
       partnerId: row.partnerId,
       pageIds: [],
@@ -246,6 +251,10 @@ async function provisionViewer(
     rawIds = [projectId];
   }
   const projectIds = rawIds.filter((id) => activeProjectIdSet.has(id));
+  const projectById = new Map(activeProjects.map((p) => [p.id, toProjectInfo(p)]));
+  const accessibleProjects = projectIds
+    .map((id) => projectById.get(id))
+    .filter((p): p is ProjectInfo => Boolean(p));
 
   return {
     role: row.role,
@@ -253,6 +262,7 @@ async function provisionViewer(
     appUserId: row.id,
     projectId,
     projectIds,
+    accessibleProjects,
     defaultProjectId: projectIds[0] ?? null,
     partnerId: row.partnerId,
     pageIds,

@@ -89,9 +89,11 @@ export default async function Page({
     listCampaignInsights(range, viewerScopedPageIds),
     listAdInsights(range, viewerScopedPageIds),
     listFacebookPages().catch(() => []),
-    canManageProjects(viewer.role)
-      ? listProjects({ activeOnly: true }).catch(() => [])
-      : listProjectsForSwitcher(toProjectViewer(viewer)).catch(() => []),
+    viewer.accessibleProjects
+      ? Promise.resolve(viewer.accessibleProjects)
+      : canManageProjects(viewer.role)
+        ? listProjects({ activeOnly: true }).catch(() => [])
+        : listProjectsForSwitcher(toProjectViewer(viewer)).catch(() => []),
     loadAudiencesOnServer ? listAudienceSegments().catch(() => []) : Promise.resolve([]),
     loadAudiencesOnServer ? listAudienceCampaignOptions().catch(() => []) : Promise.resolve([]),
     latestInsightSync(),

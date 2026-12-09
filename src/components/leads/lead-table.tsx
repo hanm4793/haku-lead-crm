@@ -45,6 +45,16 @@ const STAGE_ACCENT_BAR: Record<LeadCategory, string> = {
   CHUA_PHAN_LOAI: "bg-slate-300",
 };
 
+const REENGAGE_BADGE_MIN_GAP_MS = 5 * 60 * 1000;
+
+function hasReengagedTouch(lead: Lead): boolean {
+  if (!lead.lastAdTouchAt) return false;
+  const createdMs = new Date(lead.createdAt).getTime();
+  const touchMs = new Date(lead.lastAdTouchAt).getTime();
+  if (Number.isNaN(createdMs) || Number.isNaN(touchMs)) return false;
+  return touchMs - createdMs >= REENGAGE_BADGE_MIN_GAP_MS;
+}
+
 export function LeadTable({
   leads,
   page = 1,
@@ -489,6 +499,14 @@ const MobileLeadCard = React.memo(function MobileLeadCard({
         <span>{SOURCE_LABEL[lead.source]}</span>
         <span className="text-slate-300">•</span>
         <span className="tabular-nums text-muted-foreground">{formatDateTime(lead.createdAt)}</span>
+        {hasReengagedTouch(lead) && lead.lastAdTouchAt && (
+          <span
+            className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-blue-700"
+            title={`Khách cũ để lại SĐT lại lúc ${formatDateTime(lead.lastAdTouchAt)}`}
+          >
+            ↻ ĐK lại {formatDateTime(lead.lastAdTouchAt)}
+          </span>
+        )}
       </div>
 
       {(metaParts || lead.failReason || overdue || lead.careNote) && (
@@ -775,7 +793,19 @@ function Cell({
         <Dash />
       );
     case "createdAt":
-      return <span className="whitespace-nowrap tabular-nums text-slate-600">{displayValue(lead, column.id)}</span>;
+      return (
+        <div className="flex flex-col gap-0.5">
+          <span className="whitespace-nowrap tabular-nums text-slate-600">{displayValue(lead, column.id)}</span>
+          {hasReengagedTouch(lead) && lead.lastAdTouchAt && (
+            <span
+              className="inline-flex w-fit items-center rounded border border-blue-200 bg-blue-50 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-blue-700"
+              title={`Khách cũ tương tác QC / để lại SĐT lại lúc ${formatDateTime(lead.lastAdTouchAt)}`}
+            >
+              ↻ ĐK lại {formatDateTime(lead.lastAdTouchAt)}
+            </span>
+          )}
+        </div>
+      );
     case "callbackAt":
       if (!lead.callbackAt) return <Dash />;
       return (

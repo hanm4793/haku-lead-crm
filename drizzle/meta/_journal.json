@@ -155,6 +155,13 @@
       "when": 1796623800000,
       "tag": "0021_facebook_page_backfill_state",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796792400000,
+      "tag": "0022_lead_touchpoints_and_perf_indexes",
+      "breakpoints": true
     }
   ]
 }

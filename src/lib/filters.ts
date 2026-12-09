@@ -60,8 +60,17 @@ export function applyLeadFilters(leads: Lead[], filters: LeadFilters, now: Date 
     }
 
     const created = new Date(lead.createdAt).getTime();
-    if (from !== null && created < from) return false;
-    if (to !== null && created > to) return false;
+    const lastTouch = lead.lastAdTouchAt ? new Date(lead.lastAdTouchAt).getTime() : created;
+    const allowReengaged = filters.includeReengaged !== false;
+    if (from !== null || to !== null) {
+      const createdInWindow =
+        (from === null || created >= from) && (to === null || created <= to);
+      const touchInWindow =
+        allowReengaged &&
+        (from === null || lastTouch >= from) &&
+        (to === null || lastTouch <= to);
+      if (!createdInWindow && !touchInWindow) return false;
+    }
 
     switch (filters.tab) {
       case "CHUA_LIEN_HE":
@@ -93,6 +102,24 @@ export function applyLeadFilters(leads: Lead[], filters: LeadFilters, now: Date 
     ) {
       return false;
     }
+    if (filters.campaigns?.length) {
+      const targetSet = new Set(filters.campaigns);
+      const primaryMatch =
+        (lead.campaign && targetSet.has(lead.campaign)) ||
+        (lead.facebookCampaignId && targetSet.has(lead.facebookCampaignId));
+      const tpMatch = lead.touchpoints?.some(
+        (tp) =>
+          (tp.campaignName && targetSet.has(tp.campaignName)) ||
+          (tp.facebookCampaignId && targetSet.has(tp.facebookCampaignId)),
+      );
+      if (!primaryMatch && !tpMatch) return false;
+    }
+    if (filters.adAccountIds?.length) {
+      const acctSet = new Set(filters.adAccountIds);
+      const primaryAcct = lead.facebookAdAccountId && acctSet.has(lead.facebookAdAccountId);
+      const tpAcct = lead.touchpoints?.some((tp) => tp.adAccountId && acctSet.has(tp.adAccountId));
+      if (!primaryAcct && !tpAcct) return false;
+    }
 
     return true;
   });
@@ -110,5 +137,7 @@ export function countActiveFilters(filters: LeadFilters) {
   n += filters.categories.length ? 1 : 0;
   n += filters.failReasons.length ? 1 : 0;
   n += filters.facebookPageIds.length ? 1 : 0;
+  n += filters.campaigns?.length ? 1 : 0;
+  n += filters.adAccountIds?.length ? 1 : 0;
   return n;
 }

@@ -42,12 +42,16 @@ export async function loadLastProjectSync(kind: "leads", projectId: string): Pro
 export async function getLatestDataTimestamp(projectId?: string | null): Promise<string | null> {
   try {
     const db = getDb();
-    const leadMaxExpr = projectId
-      ? sql`(select max(greatest(${leads.updatedAt}, ${leads.createdAt})) from ${leads} where ${leads.projectId} = ${projectId})`
-      : sql`(select max(greatest(${leads.updatedAt}, ${leads.createdAt})) from ${leads})`;
+    // Tách riêng max(updated_at) và max(created_at) để Postgres tận dụng trực tiếp B-tree index tip O(log N) thay vì quét tuần tự hàm greatest().
+    const leadUpdatedMaxExpr = projectId
+      ? sql`(select max(${leads.updatedAt}) from ${leads} where ${leads.projectId} = ${projectId})`
+      : sql`(select max(${leads.updatedAt}) from ${leads})`;
+    const leadCreatedMaxExpr = projectId
+      ? sql`(select max(${leads.createdAt}) from ${leads} where ${leads.projectId} = ${projectId})`
+      : sql`(select max(${leads.createdAt}) from ${leads})`;
     const syncMaxExpr = sql`(select max(${metaSyncRuns.finishedAt}) from ${metaSyncRuns} where ${metaSyncRuns.status} = 'ok' and ${metaSyncRuns.finishedAt} is not null)`;
     const [row] = await db.execute<{ at: Date | string | null }>(
-      sql`select greatest(${syncMaxExpr}, ${leadMaxExpr}) as at`,
+      sql`select greatest(${syncMaxExpr}, ${leadUpdatedMaxExpr}, ${leadCreatedMaxExpr}) as at`,
     );
     const maxMs = row?.at ? new Date(row.at).getTime() : 0;
     return maxMs > 0 ? new Date(maxMs).toISOString() : null;

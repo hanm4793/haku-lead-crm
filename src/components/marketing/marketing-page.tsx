@@ -1178,13 +1178,22 @@ export function MarketingPage({
                                 </div>
                               </div>
 
-                              <div className="flex items-center justify-between text-xs">
+                              <div className="flex items-center justify-between gap-2 text-xs">
                                 <span className="text-[11px] tabular-nums text-muted-foreground">
                                   Hiển thị: {formatNumber(campaign.impressions)}
                                 </span>
-                                <span className="font-semibold text-primary">
-                                  {isExpanded ? "Ẩn danh sách Ads ▲" : "Xem danh sách Ads ▼"}
-                                </span>
+                                <div className="flex items-center gap-3">
+                                  <a
+                                    href={`/leads?campaign=${encodeURIComponent(campaign.objectId)}`}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="touch-manipulation font-semibold text-emerald-700 underline-offset-2 hover:underline"
+                                  >
+                                    Lead CRM →
+                                  </a>
+                                  <span className="font-semibold text-primary">
+                                    {isExpanded ? "Ẩn Ads ▲" : "Xem Ads ▼"}
+                                  </span>
+                                </div>
                               </div>
                             </div>
 
@@ -1310,9 +1319,19 @@ export function MarketingPage({
                                       style={{ width: `${Math.max(2, (campaign.spend / maxSpend) * 100)}%` }}
                                     />
                                   </div>
-                                  <span className="mt-1 inline-block text-[11.5px] font-medium text-primary">
-                                    {campaign.objectId === activeId ? "Ẩn ads" : "Xem ads"}
-                                  </span>
+                                  <div className="mt-1 flex items-center gap-3 text-[11.5px] font-medium">
+                                    <span className="text-primary">
+                                      {campaign.objectId === activeId ? "Ẩn ads" : "Xem ads"}
+                                    </span>
+                                    <a
+                                      href={`/leads?campaign=${encodeURIComponent(campaign.objectId)}`}
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="text-emerald-700 underline-offset-2 hover:underline"
+                                      title="Xem tất cả Lead CRM đã tương tác chiến dịch này (vẫn tính 1 Lead duy nhất)"
+                                    >
+                                      Xem Lead CRM →
+                                    </a>
+                                  </div>
                                 </td>
                                 <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(campaign.spend)}</td>
                                 <td className="px-3 py-2.5 text-right tabular-nums">{formatNumber(campaign.impressions)}</td>

@@ -20,6 +20,7 @@ import {
   canAssignLead,
   canEditLead,
   canEditLeadProfile,
+  canFilterByAdAccount,
   canOpenMarketingLinks,
   type UserRole,
 } from "@/lib/auth/roles";
@@ -40,6 +41,8 @@ interface LogEntry {
 export function ReportsPage({
   initialSummary,
   fanpageOptions = [],
+  campaignOptions = [],
+  adAccountOptions = [],
   assignees = [],
   catalog = DEFAULT_LEAD_CATALOG,
   attrFields = [],
@@ -47,6 +50,8 @@ export function ReportsPage({
 }: {
   initialSummary: ReportSummary;
   fanpageOptions?: FanpageFilterOption[];
+  campaignOptions?: FanpageFilterOption[];
+  adAccountOptions?: FanpageFilterOption[];
   assignees?: string[];
   catalog?: LeadCatalogOptions;
   attrFields?: AttrFieldRow[];
@@ -86,6 +91,7 @@ export function ReportsPage({
     editor ? canEditLeadProfile(editor, lead) : lead.source === "MANUAL";
   const allowAssign = editor ? canAssignLead(editor.role) : true;
   const allowMarketingLinks = editor ? canOpenMarketingLinks(editor.role) : true;
+  const allowAdAccountFilter = editor ? canFilterByAdAccount(editor.role) : true;
 
   const filterCount = countActiveFilters(filters);
 
@@ -192,6 +198,9 @@ export function ReportsPage({
           <LeadFilterPopover
             filters={filters}
             fanpageOptions={fanpageOptions}
+            campaignOptions={campaignOptions}
+            adAccountOptions={adAccountOptions}
+            canFilterAdAccounts={allowAdAccountFilter}
             assigneeOptions={assignees}
             catalog={catalog}
             onChange={(patch) => setFilters((f) => ({ ...f, ...patch }))}

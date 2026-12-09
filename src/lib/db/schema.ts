@@ -294,6 +294,8 @@ export const leads = pgTable(
     facebookAdId: text("facebook_ad_id"),
     facebookAdsetId: text("facebook_adset_id"),
     facebookCampaignId: text("facebook_campaign_id"),
+    /** Thời điểm khách để lại SĐT / tương tác quảng cáo gần nhất (giữ nguyên `createdAt` làm ngày tạo lần đầu). */
+    lastAdTouchAt: timestamp("last_ad_touch_at", { withTimezone: true }),
   },
   (table) => [
     index("leads_created_at_idx").on(table.createdAt.desc()),
@@ -305,9 +307,51 @@ export const leads = pgTable(
     // Phục vụ tab "Quá hạn" và widget nhắc gọi lại.
     index("leads_callback_at_idx").on(table.callbackAt),
     index("leads_project_created_idx").on(table.projectId, table.createdAt),
+    index("leads_project_updated_idx").on(table.projectId, table.updatedAt.desc()),
+    index("leads_last_ad_touch_at_idx").on(table.projectId, table.lastAdTouchAt.desc()),
     index("leads_project_page_idx").on(table.projectId, table.facebookPageId),
     index("leads_brand_id_idx").on(table.brandId),
     index("leads_product_id_idx").on(table.productId),
+  ],
+);
+
+/**
+ * Lịch sử tất cả điểm chạm quảng cáo / chiến dịch / TKQC của một Lead.
+ * Giúp giữ chống trùng `1 SĐT / Fanpage = 1 Lead` nhưng vẫn lưu vết & hiển thị lead
+ * ở mọi Chiến dịch / Bài QC / Tài khoản quảng cáo mà khách từng để lại SĐT.
+ */
+export const leadTouchpoints = pgTable(
+  "lead_touchpoints",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    leadId: uuid("lead_id")
+      .notNull()
+      .references(() => leads.id, { onDelete: "cascade" }),
+    /** Khóa chống ghi trùng cùng 1 sự kiện Meta (vd `form:<leadgen_id>`, `msg:<mid>`, `cmt:<comment_id>`). */
+    touchpointKey: text("touchpoint_key").notNull(),
+    channelDetail: channelDetailEnum("channel_detail").notNull(),
+    facebookPageId: text("facebook_page_id"),
+    facebookLeadId: text("facebook_lead_id"),
+    facebookFormId: text("facebook_form_id"),
+    facebookCampaignId: text("facebook_campaign_id"),
+    campaignName: text("campaign_name"),
+    facebookAdsetId: text("facebook_adset_id"),
+    facebookAdId: text("facebook_ad_id"),
+    adContent: text("ad_content"),
+    adAccountId: text("ad_account_id"),
+    postUrl: text("post_url"),
+    rawMessage: text("raw_message"),
+    touchedAt: timestamp("touched_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("lead_touchpoints_lead_key_uidx").on(table.leadId, table.touchpointKey),
+    index("lead_touchpoints_lead_touched_idx").on(table.leadId, table.touchedAt.desc()),
+    index("lead_touchpoints_campaign_id_idx").on(table.facebookCampaignId),
+    index("lead_touchpoints_campaign_name_idx").on(table.campaignName),
+    index("lead_touchpoints_ad_id_idx").on(table.facebookAdId),
+    index("lead_touchpoints_ad_account_idx").on(table.adAccountId),
+    index("lead_touchpoints_touched_at_idx").on(table.touchedAt.desc()),
   ],
 );
 

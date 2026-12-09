@@ -37,7 +37,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/providers/toast-provider";
 import { LeadCommentsSection } from "@/components/leads/lead-comments-section";
 import { useLeadComments } from "@/hooks/use-lead-comments";
-import { resolveLeadMarketingLinks } from "@/lib/facebook/ads-manager-url";
+import { adsManagerUrl, resolveLeadMarketingLinks } from "@/lib/facebook/ads-manager-url";
 import { normalizePhone, phoneKey, validatePhone } from "@/lib/leads/phone";
 import { DEFAULT_LEAD_CATALOG, type LeadCatalogOptions } from "@/lib/catalog";
 import {
@@ -45,6 +45,7 @@ import {
   UNASSIGNED_ASSIGNMENT_LABEL,
   CATEGORY_LONG_LABEL,
   CHANNEL_DETAIL_OPTIONS,
+  CHANNEL_LABEL,
   FAIL_REASON_OPTIONS,
   SOURCE_OPTIONS,
 } from "@/lib/constants";
@@ -924,6 +925,10 @@ function LeadDetailDialogBody({
                       </RowControl>
 
                       <Row label="Tạo lúc" value={formatDateTime(lead.createdAt)} />
+                      {lead.lastAdTouchAt &&
+                        new Date(lead.lastAdTouchAt).getTime() - new Date(lead.createdAt).getTime() >= 5 * 60 * 1000 && (
+                          <Row label="Tương tác QC gần nhất" value={formatDateTime(lead.lastAdTouchAt)} />
+                        )}
 
                       <RowControl label="Số lần liên hệ">
                         <Input
@@ -1313,6 +1318,136 @@ function LeadDetailDialogBody({
                         value={lead.lastContactAt ? formatDateTime(lead.lastContactAt) : "Chưa liên hệ"}
                       />
                     </dl>
+
+                    {/* Lịch sử tất cả Chiến dịch / Quảng cáo / TKQC mà Lead từng tương tác */}
+                    {lead.touchpoints && lead.touchpoints.length > 0 && (
+                      <div className="mt-4 border-t border-slate-200/80 pt-3.5">
+                        <div className="mb-2.5 flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            Lịch sử Chiến dịch &amp; TKQC đã tương tác
+                          </span>
+                          <span className="rounded-full bg-blue-100/80 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-blue-800">
+                            {lead.touchpoints.length} đợt
+                          </span>
+                        </div>
+
+                        <ol className="space-y-2">
+                          {lead.touchpoints.map((tp, idx) => {
+                            const tpCampAdsUrl =
+                              canOpenMarketingLinks && tp.facebookCampaignId && tp.adAccountId
+                                ? adsManagerUrl("campaign", tp.facebookCampaignId, tp.adAccountId)
+                                : null;
+                            const tpAdAdsUrl =
+                              canOpenMarketingLinks && tp.facebookAdId && tp.adAccountId
+                                ? adsManagerUrl("ad", tp.facebookAdId, tp.adAccountId)
+                                : null;
+                            const tpCrmMarketingUrl =
+                              canOpenMarketingLinks && tp.campaignName
+                                ? `/marketing?search=${encodeURIComponent(tp.campaignName)}`
+                                : null;
+
+                            return (
+                              <li
+                                key={tp.id}
+                                className="space-y-1.5 rounded-lg border border-slate-200/90 bg-white p-3 text-xs shadow-2xs"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={cn(
+                                        "rounded px-1.5 py-0.5 text-[10px] font-bold",
+                                        idx === 0
+                                          ? "bg-blue-50 text-blue-700"
+                                          : "bg-slate-100 text-slate-600",
+                                      )}
+                                    >
+                                      {idx === 0 && lead.touchpoints!.length > 1
+                                        ? "Đợt gần nhất"
+                                        : idx === lead.touchpoints!.length - 1
+                                          ? "Lần đầu"
+                                          : `Đợt #${lead.touchpoints!.length - idx}`}
+                                    </span>
+                                    <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-700">
+                                      {CHANNEL_LABEL[tp.channelDetail] ?? tp.channelDetail}
+                                    </span>
+                                    {canOpenMarketingLinks && tp.adAccountId && (
+                                      <span className="rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-violet-700">
+                                        TKQC: {tp.adAccountId}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-[11px] font-medium tabular-nums text-muted-foreground">
+                                    {formatDateTime(tp.touchedAt)}
+                                  </span>
+                                </div>
+
+                                <div className="space-y-1 text-[12.5px]">
+                                  <div className="wrap-break-word text-slate-700">
+                                    <span className="text-muted-foreground">Chiến dịch: </span>
+                                    {tpCampAdsUrl ? (
+                                      <a
+                                        href={tpCampAdsUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="font-semibold text-blue-700 underline-offset-2 hover:underline"
+                                      >
+                                        {tp.campaignName || tp.facebookCampaignId}
+                                      </a>
+                                    ) : tpCrmMarketingUrl ? (
+                                      <a
+                                        href={tpCrmMarketingUrl}
+                                        className="font-semibold text-blue-700 underline-offset-2 hover:underline"
+                                      >
+                                        {tp.campaignName}
+                                      </a>
+                                    ) : (
+                                      <span className="font-semibold text-slate-900">
+                                        {tp.campaignName || tp.facebookCampaignId || "Tự nhiên / Chưa gắn chiến dịch"}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {tp.adContent && (
+                                    <div className="wrap-break-word text-slate-700">
+                                      <span className="text-muted-foreground">Quảng cáo: </span>
+                                      {tpAdAdsUrl ? (
+                                        <a
+                                          href={tpAdAdsUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="font-medium text-slate-800 underline-offset-2 hover:text-blue-700 hover:underline"
+                                        >
+                                          {tp.adContent}
+                                        </a>
+                                      ) : (
+                                        <span className="font-medium text-slate-800">{tp.adContent}</span>
+                                      )}
+                                      {tp.postUrl && (
+                                        <a
+                                          href={tp.postUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="ml-2 inline-flex touch-manipulation items-center gap-0.5 text-[11px] font-semibold text-blue-700 hover:underline"
+                                        >
+                                          <span>Bài QC</span>
+                                          <ExternalLink className="size-2.5" />
+                                        </a>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {tp.rawMessage && (
+                                    <p className="line-clamp-2 rounded bg-slate-50 px-2 py-1 text-[11.5px] text-slate-600">
+                                      {tp.rawMessage}
+                                    </p>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      </div>
+                    )}
                   </div>
                 </div>
               </fieldset>

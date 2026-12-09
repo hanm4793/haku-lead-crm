@@ -14,13 +14,19 @@ import {
   metaAdInsights,
 } from "@/lib/db/schema";
 import { normalizePhone, phoneKey } from "@/lib/leads/phone";
-import { notifyNewFacebookLeads } from "@/lib/push/web-push";
+import { notifyNewFacebookLeads, notifyReturningLeadReengaged } from "@/lib/push/web-push";
 
 import { lookupAdCreativeById } from "./ad-creative-lookup";
 import { resolveLeadAdContent } from "./ad-page";
 import { graphGet, graphPost } from "./graph-client";
 import { extractPhoneFromText, isMetaLeadFormAutoMessage } from "./map-lead";
 import { resolvePageAccessTokens } from "./page-tokens";
+import {
+  buildReengagementActivityMessage,
+  recordLeadTouchpoint,
+  resolveTouchpointAdMeta,
+  shouldTriggerLeadReengagement,
+} from "./touchpoints";
 
 export type MetaWebhookReferral = {
   ref?: string;
@@ -191,10 +197,12 @@ async function resolveAdAttributionDetails(
   let campaignId: string | null = null;
   let campaignName: string | null = null;
   let adNameFromInsights: string | null = null;
+  let adAccountId: string | null = null;
 
   try {
     const [insight] = await db
       .select({
+        adAccountId: sql<string | null>`max(${metaAdInsights.adAccountId})`,
         adName: sql<string | null>`max(${metaAdInsights.objectName})`,
         campaignId: sql<string | null>`max(${metaAdInsights.campaignId})`,
         campaignName: sql<string | null>`max(${metaAdInsights.campaignName})`,
@@ -202,6 +210,7 @@ async function resolveAdAttributionDetails(
       .from(metaAdInsights)
       .where(and(eq(metaAdInsights.level, "ad"), eq(metaAdInsights.objectId, adId)));
     if (insight) {
+      adAccountId = insight.adAccountId ?? null;
       campaignId = insight.campaignId ?? null;
       campaignName = insight.campaignName ?? null;
       adNameFromInsights = insight.adName ?? null;
@@ -219,6 +228,22 @@ async function resolveAdAttributionDetails(
   if (creative?.campaignId && !campaignId) campaignId = creative.campaignId;
   if (creative?.campaignName && !campaignName) campaignName = creative.campaignName;
 
+  if (!adAccountId && campaignId) {
+    try {
+      const [campInsight] = await db
+        .select({
+          adAccountId: sql<string | null>`max(${metaAdInsights.adAccountId})`,
+        })
+        .from(metaAdInsights)
+        .where(and(eq(metaAdInsights.level, "campaign"), eq(metaAdInsights.objectId, campaignId)));
+      if (campInsight?.adAccountId) {
+        adAccountId = campInsight.adAccountId;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   const rawAdName = creative?.adName ?? adNameFromInsights ?? null;
   const resolvedAdContent =
     resolveLeadAdContent({
@@ -234,6 +259,7 @@ async function resolveAdAttributionDetails(
   const previewUrl = creative?.previewUrl ?? null;
 
   return {
+    adAccountId,
     campaignId,
     campaignName,
     resolvedAdContent,
@@ -278,6 +304,16 @@ export async function processFacebookWebhookPayload(
     pageId: string;
     pageName: string | null;
   }> = [];
+  const reengagedLeads: Array<{
+    leadId: string;
+    name: string | null;
+    phone: string;
+    assigneeId: string | null;
+    projectId: string | null;
+    pageId: string;
+    pageName: string | null;
+    campaignName: string | null;
+  }> = [];
 
   for (const entry of payload.entry) {
     const pageId = optionalText(entry.id);
@@ -303,6 +339,7 @@ export async function processFacebookWebhookPayload(
 
         let activeAttribution: {
           adId: string;
+          adAccountId?: string | null;
           campaignId: string | null;
           campaignName: string | null;
           resolvedAdContent: string | null;
@@ -366,6 +403,7 @@ export async function processFacebookWebhookPayload(
           summary.referralsSaved += 1;
           activeAttribution = {
             adId,
+            adAccountId: details.adAccountId,
             campaignId: details.campaignId,
             campaignName: details.campaignName,
             resolvedAdContent: details.resolvedAdContent,
@@ -386,23 +424,57 @@ export async function processFacebookWebhookPayload(
             extraLeadAttrs._ad_body = details.bodySnippet;
           }
 
-          await db
-            .update(leads)
-            .set({
-              facebookAdId: adId,
-              ...(details.campaignId ? { facebookCampaignId: details.campaignId } : {}),
-              ...(details.campaignName ? { campaign: details.campaignName } : {}),
-              ...(details.resolvedAdContent ? { adContent: details.resolvedAdContent } : {}),
-              attrs: sql`coalesce(${leads.attrs}, '{}'::jsonb) || ${JSON.stringify(extraLeadAttrs)}::jsonb`,
-              updatedAt: new Date(),
-            })
-            .where(
-              and(
-                eq(leads.facebookPageId, pageId),
-                sql`${leads.attrs}->>'psid' = ${psid}`,
-              ),
-            )
-            .catch(() => {});
+          let updatedByPsid: Array<{ id: string }> = [];
+          try {
+            const updateWhere = db
+              .update(leads)
+              .set({
+                facebookAdId: adId,
+                ...(details.campaignId ? { facebookCampaignId: details.campaignId } : {}),
+                ...(details.campaignName ? { campaign: details.campaignName } : {}),
+                ...(details.resolvedAdContent ? { adContent: details.resolvedAdContent } : {}),
+                attrs: sql`coalesce(${leads.attrs}, '{}'::jsonb) || ${JSON.stringify(extraLeadAttrs)}::jsonb`,
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(leads.facebookPageId, pageId),
+                  sql`${leads.attrs}->>'psid' = ${psid}`,
+                ),
+              );
+            if (updateWhere && typeof updateWhere.returning === "function") {
+              updatedByPsid = await updateWhere.returning({ id: leads.id });
+            } else {
+              await updateWhere;
+            }
+          } catch {
+            updatedByPsid = [];
+          }
+
+          if (Array.isArray(updatedByPsid) && updatedByPsid.length > 0) {
+            const refEventDate =
+              typeof event.timestamp === "number" && event.timestamp > 0
+                ? new Date(event.timestamp)
+                : new Date();
+            const refDayKey = !Number.isNaN(refEventDate.getTime())
+              ? refEventDate.toISOString().slice(0, 10)
+              : new Date().toISOString().slice(0, 10);
+            for (const row of updatedByPsid) {
+              await recordLeadTouchpoint(db, {
+                leadId: row.id,
+                touchpointKey: `ref:${adId}:${refDayKey}`,
+                channelDetail: "TIN_NHAN",
+                facebookPageId: pageId,
+                facebookCampaignId: details.campaignId,
+                campaignName: details.campaignName,
+                facebookAdId: adId,
+                adContent: details.resolvedAdContent,
+                adAccountId: details.adAccountId,
+                postUrl: details.postUrl,
+                touchedAt: refEventDate,
+              });
+            }
+          }
         }
 
         // Bước 2: Kiểm tra nội dung tin nhắn khách gửi có chứa SĐT hợp lệ để tạo/cập nhật Lead ngay lập tức.
@@ -424,11 +496,18 @@ export async function processFacebookWebhookPayload(
             )
             .limit(1);
           if (storedRef) {
+            const resolvedStoredMeta = await resolveTouchpointAdMeta(db, {
+              facebookAdId: storedRef.adId,
+              facebookCampaignId: storedRef.campaignId,
+              campaignName: storedRef.campaignName,
+              adContent: storedRef.resolvedAdContent ?? storedRef.adTitle,
+            });
             activeAttribution = {
               adId: storedRef.adId,
-              campaignId: storedRef.campaignId,
-              campaignName: storedRef.campaignName,
-              resolvedAdContent: storedRef.resolvedAdContent ?? storedRef.adTitle,
+              adAccountId: resolvedStoredMeta.adAccountId,
+              campaignId: resolvedStoredMeta.campaignId,
+              campaignName: resolvedStoredMeta.campaignName,
+              resolvedAdContent: resolvedStoredMeta.adContent,
               postUrl: storedRef.postUrl,
               previewUrl: storedRef.previewUrl,
               customerName: storedRef.customerName,
@@ -443,6 +522,11 @@ export async function processFacebookWebhookPayload(
         const pKey = phoneKey(extractedPhone);
         const fbLeadId = `msg_psid_${pageId}_${psid}`;
         const isFormEcho = isMetaLeadFormAutoMessage(rawText);
+        const rawEventDate =
+          typeof event.timestamp === "number" && event.timestamp > 0
+            ? new Date(event.timestamp)
+            : new Date();
+        const eventTimestamp = Number.isNaN(rawEventDate.getTime()) ? new Date() : rawEventDate;
 
         const [existing] = await db
           .select({
@@ -451,6 +535,13 @@ export async function processFacebookWebhookPayload(
             channelDetail: leads.channelDetail,
             name: leads.name,
             phone: leads.phone,
+            contactStatus: leads.contactStatus,
+            category: leads.category,
+            assigneeId: leads.assigneeId,
+            projectId: leads.projectId,
+            createdAt: leads.createdAt,
+            lastAdTouchAt: leads.lastAdTouchAt,
+            lastContactAt: leads.lastContactAt,
             campaign: leads.campaign,
             adContent: leads.adContent,
             facebookAdId: leads.facebookAdId,
@@ -497,6 +588,11 @@ export async function processFacebookWebhookPayload(
           incomingAttrs._ad_creative_v1 = "1";
         }
 
+        const msgMid = optionalText(event.message?.mid);
+        const touchpointKey = msgMid
+          ? `msg:${msgMid}`
+          : `msg_wh:${psid}:${activeAttribution?.adId ?? "direct"}:${eventTimestamp.toISOString().slice(0, 16)}`;
+
         if (existing) {
           const isCrossChannel =
             existing.channelDetail !== undefined && existing.channelDetail !== "TIN_NHAN";
@@ -509,22 +605,62 @@ export async function processFacebookWebhookPayload(
               ? customerName
               : undefined;
 
+          const tpResult = await recordLeadTouchpoint(db, {
+            leadId: existing.id,
+            touchpointKey,
+            channelDetail: "TIN_NHAN",
+            facebookPageId: pageId,
+            facebookLeadId: fbLeadId,
+            facebookCampaignId: activeAttribution?.campaignId ?? null,
+            campaignName: activeAttribution?.campaignName ?? null,
+            facebookAdId: activeAttribution?.adId ?? null,
+            adContent: activeAttribution?.resolvedAdContent ?? null,
+            adAccountId: activeAttribution?.adAccountId ?? null,
+            postUrl: activeAttribution?.postUrl ?? null,
+            rawMessage: isFormEcho ? null : rawText,
+            touchedAt: eventTimestamp,
+          });
+
+          const reengaged = shouldTriggerLeadReengagement({
+            isNewTouchpoint: tpResult.inserted,
+            isOnlyFormEcho: isFormEcho,
+            isRealtimeWebhook: true,
+            touchedAt: eventTimestamp,
+            existing,
+          });
+
+          const shouldUpdateAttribution = reengaged || !existing.campaign;
+
           await db
             .update(leads)
             .set({
               ...(nextName ? { name: nextName } : {}),
               ...(nextPhone ? { phone: nextPhone } : {}),
-              ...(!existing.campaign && activeAttribution?.campaignName
+              ...(shouldUpdateAttribution && activeAttribution?.campaignName
                 ? { campaign: activeAttribution.campaignName }
                 : {}),
-              ...(!existing.adContent && activeAttribution?.resolvedAdContent
+              ...(shouldUpdateAttribution && activeAttribution?.resolvedAdContent
                 ? { adContent: activeAttribution.resolvedAdContent }
-                : {}),
-              ...(!existing.facebookAdId && activeAttribution?.adId
+                : !existing.adContent && activeAttribution?.resolvedAdContent
+                  ? { adContent: activeAttribution.resolvedAdContent }
+                  : {}),
+              ...(shouldUpdateAttribution && activeAttribution?.adId
                 ? { facebookAdId: activeAttribution.adId }
-                : {}),
-              ...(!existing.facebookCampaignId && activeAttribution?.campaignId
+                : !existing.facebookAdId && activeAttribution?.adId
+                  ? { facebookAdId: activeAttribution.adId }
+                  : {}),
+              ...(shouldUpdateAttribution && activeAttribution?.campaignId
                 ? { facebookCampaignId: activeAttribution.campaignId }
+                : !existing.facebookCampaignId && activeAttribution?.campaignId
+                  ? { facebookCampaignId: activeAttribution.campaignId }
+                  : {}),
+              ...(reengaged
+                ? {
+                    contactStatus: "CHUA_LIEN_HE" as const,
+                    category: "CHUA_PHAN_LOAI" as const,
+                    failReason: null,
+                    lastAdTouchAt: eventTimestamp,
+                  }
                 : {}),
               attrs: { ...(existing.attrs ?? {}), ...incomingAttrs },
               ...(projectId ? { projectId } : {}),
@@ -533,15 +669,40 @@ export async function processFacebookWebhookPayload(
             })
             .where(eq(leads.id, existing.id));
 
+          if (reengaged) {
+            await db
+              .insert(activityLogs)
+              .values({
+                leadId: existing.id,
+                kind: "STATUS_CHANGE",
+                message: buildReengagementActivityMessage({
+                  channelDetail: "TIN_NHAN",
+                  campaignName: activeAttribution?.campaignName ?? null,
+                  adContent: activeAttribution?.resolvedAdContent ?? null,
+                  previousContactStatus: existing.contactStatus ?? null,
+                  previousCategory: existing.category ?? null,
+                }),
+                actorName: "Facebook Webhook",
+              })
+              .catch(() => {});
+
+            reengagedLeads.push({
+              leadId: existing.id,
+              name: nextName ?? existing.name ?? customerName,
+              phone: nextPhone || extractedPhone,
+              assigneeId: existing.assigneeId ?? null,
+              projectId: projectId ?? existing.projectId ?? null,
+              pageId,
+              pageName: pageAuth?.name ?? null,
+              campaignName: activeAttribution?.campaignName ?? existing.campaign ?? null,
+            });
+          }
+
           summary.leadsUpdated += 1;
           continue;
         }
 
-        const eventDate =
-          typeof event.timestamp === "number" && event.timestamp > 0
-            ? new Date(event.timestamp)
-            : new Date();
-        const createdAt = Number.isNaN(eventDate.getTime()) ? new Date() : eventDate;
+        const createdAt = eventTimestamp;
 
         if (!incomingAttrs.noi_dung_tin_nhan) {
           incomingAttrs.noi_dung_tin_nhan = rawText.slice(0, 500);
@@ -563,6 +724,7 @@ export async function processFacebookWebhookPayload(
               adContent: activeAttribution?.resolvedAdContent ?? null,
               projectId,
               createdAt,
+              lastAdTouchAt: createdAt,
               careNote: `[Messenger] ${rawText.slice(0, 300)}`,
               attrs: incomingAttrs,
               costPerLead: null,
@@ -572,6 +734,22 @@ export async function processFacebookWebhookPayload(
           if (!inserted) {
             throw new Error(`Could not insert webhook Messenger lead ${fbLeadId}`);
           }
+
+          await recordLeadTouchpoint(tx, {
+            leadId: inserted.id,
+            touchpointKey,
+            channelDetail: "TIN_NHAN",
+            facebookPageId: pageId,
+            facebookLeadId: fbLeadId,
+            facebookCampaignId: activeAttribution?.campaignId ?? null,
+            campaignName: activeAttribution?.campaignName ?? null,
+            facebookAdId: activeAttribution?.adId ?? null,
+            adContent: activeAttribution?.resolvedAdContent ?? null,
+            adAccountId: activeAttribution?.adAccountId ?? null,
+            postUrl: activeAttribution?.postUrl ?? null,
+            rawMessage: isFormEcho ? null : rawText,
+            touchedAt: createdAt,
+          });
 
           await tx.insert(activityLogs).values({
             leadId: inserted.id,
@@ -601,6 +779,9 @@ export async function processFacebookWebhookPayload(
 
   if (newlyCreatedLeads.length > 0) {
     await notifyNewFacebookLeads(newlyCreatedLeads).catch(() => {});
+  }
+  if (reengagedLeads.length > 0) {
+    await notifyReturningLeadReengaged(reengagedLeads).catch(() => {});
   }
 
   return summary;

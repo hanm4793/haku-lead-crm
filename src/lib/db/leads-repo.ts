@@ -8,16 +8,19 @@ import {
   brands,
   facebookPages,
   leads,
+  leadTouchpoints,
   locations,
   metaAdInsights,
   products,
+  projectAttrFields,
 } from "@/lib/db/schema";
-import { getCatalogLabels, getDefaultProject, getProjectById, toProjectInfo } from "@/lib/db/project-repo";
+import { getCatalogLabels, getDefaultProject } from "@/lib/db/project-repo";
 import { listAssignableStaff } from "@/lib/db/users-repo";
 import {
   canCreateLead,
   canEditLead,
   canEditLeadProfile,
+  canFilterByAdAccount,
   canImportLeads,
   canOpenMarketingLinks,
   dataScope,
@@ -35,11 +38,13 @@ import type {
   LeadCategory,
   LeadFilters,
   LeadKpis,
+  LeadTouchpoint,
   ProjectInfo,
 } from "@/lib/types";
 import {
   CATEGORY_LONG_LABEL,
   CONTACT_STATUS_LABEL,
+  DEFAULT_CATALOG_LABELS,
   UNASSIGNED_ASSIGNMENT_LABEL,
   UNASSIGNED_FILTER_VALUE,
 } from "@/lib/constants";
@@ -77,9 +82,11 @@ export interface ViewerScope {
  */
 export interface LeadCriteria {
   search?: string;
-  dateField?: "createdAt" | "callbackAt" | "lastContactAt";
+  dateField?: "createdAt" | "callbackAt" | "lastContactAt" | "lastAdTouchAt";
   dateFrom?: string | null;
   dateTo?: string | null;
+  /** Mặc định `true`: khi lọc theo ngày tạo sẽ bao gồm cả khách cũ có điểm chạm QC mới trong kỳ. */
+  includeReengaged?: boolean;
   contactStatus?: Lead["contactStatus"] | null;
   categories?: Lead["category"][];
   failReasons?: NonNullable<Lead["failReason"]>[];
@@ -93,6 +100,10 @@ export interface LeadCriteria {
   /** Tên sản phẩm (products.name). */
   products?: string[];
   facebookPageIds?: string[];
+  /** Lọc theo danh sách Chiến dịch (ID hoặc tên chiến dịch qua `lead_touchpoints`). */
+  campaigns?: string[];
+  /** Lọc theo danh sách TKQC (`act_...` qua `lead_touchpoints` — chỉ áp dụng khi có quyền `canFilterByAdAccount`). */
+  adAccountIds?: string[];
   overdueOnly?: boolean;
   /** Khớp một phần tên chiến dịch, không phân biệt dấu. */
   campaignContains?: string;
@@ -172,6 +183,7 @@ const DATE_COLUMNS = {
   createdAt: leads.createdAt,
   callbackAt: leads.callbackAt,
   lastContactAt: leads.lastContactAt,
+  lastAdTouchAt: leads.lastAdTouchAt,
 } as const;
 
 export function criteriaConditions(criteria: LeadCriteria, viewer: ViewerScope, now: Date): SQL[] {
@@ -190,9 +202,78 @@ export function criteriaConditions(criteria: LeadCriteria, viewer: ViewerScope, 
     }
   }
 
-  const dateColumn = DATE_COLUMNS[criteria.dateField ?? "createdAt"];
-  if (criteria.dateFrom) parts.push(gte(dateColumn, dayStart(criteria.dateFrom)));
-  if (criteria.dateTo) parts.push(lte(dateColumn, dayEnd(criteria.dateTo)));
+  const effectiveDateField = criteria.dateField ?? "createdAt";
+  const allowReengaged = effectiveDateField === "createdAt" && criteria.includeReengaged !== false;
+  const requestedCampaigns = (criteria.campaigns ?? []).map((c) => c.trim()).filter(Boolean);
+  const effectiveAdAccountIds = canFilterByAdAccount(viewer.role)
+    ? (criteria.adAccountIds ?? []).map((a) => a.trim()).filter(Boolean)
+    : [];
+  const hasTouchpointAttrFilter = requestedCampaigns.length > 0 || effectiveAdAccountIds.length > 0;
+
+  const fromDate = criteria.dateFrom ? dayStart(criteria.dateFrom) : null;
+  const toDate = criteria.dateTo ? dayEnd(criteria.dateTo) : null;
+
+  if (effectiveDateField !== "createdAt") {
+    const dateColumn = DATE_COLUMNS[effectiveDateField];
+    if (fromDate) parts.push(gte(dateColumn, fromDate));
+    if (toDate) parts.push(lte(dateColumn, toDate));
+  } else if (!hasTouchpointAttrFilter) {
+    if (fromDate || toDate) {
+      const createdBounds: SQL[] = [];
+      if (fromDate) createdBounds.push(gte(leads.createdAt, fromDate));
+      if (toDate) createdBounds.push(lte(leads.createdAt, toDate));
+      const createdClause = and(...createdBounds)!;
+
+      if (allowReengaged) {
+        const touchBounds: SQL[] = [sql`${leads.lastAdTouchAt} is not null`];
+        if (fromDate) touchBounds.push(gte(leads.lastAdTouchAt, fromDate));
+        if (toDate) touchBounds.push(lte(leads.lastAdTouchAt, toDate));
+        parts.push(or(createdClause, and(...touchBounds)!)!);
+      } else {
+        parts.push(createdClause);
+      }
+    }
+  } else if (!allowReengaged && (fromDate || toDate)) {
+    if (fromDate) parts.push(gte(leads.createdAt, fromDate));
+    if (toDate) parts.push(lte(leads.createdAt, toDate));
+  }
+
+  if (hasTouchpointAttrFilter) {
+    const tpConds: SQL[] = [sql`tp.lead_id = ${leads.id}`];
+    if (requestedCampaigns.length > 0) {
+      tpConds.push(
+        or(
+          inArray(sql`tp.campaign_name`, requestedCampaigns),
+          inArray(sql`tp.facebook_campaign_id`, requestedCampaigns),
+        )!,
+      );
+    }
+    if (effectiveAdAccountIds.length > 0) {
+      tpConds.push(inArray(sql`tp.ad_account_id`, effectiveAdAccountIds));
+    }
+    if (allowReengaged && (fromDate || toDate)) {
+      if (fromDate) tpConds.push(sql`tp.touched_at >= ${fromDate.toISOString()}`);
+      if (toDate) tpConds.push(sql`tp.touched_at <= ${toDate.toISOString()}`);
+    }
+
+    const existsTouchpointSql = sql`exists (select 1 from ${leadTouchpoints} tp where ${and(...tpConds)})`;
+
+    if (effectiveAdAccountIds.length === 0 && requestedCampaigns.length > 0) {
+      const legacyLeadMatch: SQL[] = [
+        or(
+          inArray(leads.campaign, requestedCampaigns),
+          inArray(leads.facebookCampaignId, requestedCampaigns),
+        )!,
+      ];
+      if (allowReengaged && (fromDate || toDate)) {
+        if (fromDate) legacyLeadMatch.push(gte(leads.createdAt, fromDate));
+        if (toDate) legacyLeadMatch.push(lte(leads.createdAt, toDate));
+      }
+      parts.push(or(existsTouchpointSql, and(...legacyLeadMatch)!)!);
+    } else {
+      parts.push(existsTouchpointSql);
+    }
+  }
 
   if (criteria.contactStatus) parts.push(eq(leads.contactStatus, criteria.contactStatus));
   if (criteria.sources?.length) parts.push(inArray(leads.source, criteria.sources));
@@ -222,7 +303,9 @@ export function criteriaConditions(criteria: LeadCriteria, viewer: ViewerScope, 
   if (criteria.campaignContains) {
     const campaign = normalizeSearch(criteria.campaignContains);
     if (campaign) {
-      parts.push(sql`lower(unaccent(coalesce(${leads.campaign}, ''))) like ${`%${campaign}%`}`);
+      parts.push(
+        sql`(lower(unaccent(coalesce(${leads.campaign}, ''))) like ${`%${campaign}%`} or exists (select 1 from ${leadTouchpoints} tp where tp.lead_id = ${leads.id} and lower(unaccent(coalesce(tp.campaign_name, ''))) like ${`%${campaign}%`}))`,
+      );
     }
   }
   if (criteria.facebookPageIds?.length) {
@@ -263,6 +346,7 @@ export function criteriaFromLeadFilters(filters: LeadFilters, includeTab = true)
     search: filters.search,
     dateFrom: filters.dateFrom,
     dateTo: filters.dateTo,
+    includeReengaged: filters.includeReengaged,
     sources: filters.sources,
     channelDetails: filters.channelDetails,
     brands: filters.brands,
@@ -272,6 +356,8 @@ export function criteriaFromLeadFilters(filters: LeadFilters, includeTab = true)
     categories: filters.categories,
     failReasons: filters.failReasons,
     facebookPageIds: filters.facebookPageIds,
+    campaigns: filters.campaigns,
+    adAccountIds: filters.adAccountIds,
   };
 
   if (!includeTab) return criteria;
@@ -290,6 +376,7 @@ export function criteriaFromLeadFilters(filters: LeadFilters, includeTab = true)
 export const LEAD_SELECTION = {
   id: leads.id,
   createdAt: leads.createdAt,
+  lastAdTouchAt: leads.lastAdTouchAt,
   name: leads.name,
   phone: leads.phone,
   contactStatus: leads.contactStatus,
@@ -319,6 +406,7 @@ export const LEAD_SELECTION = {
 export interface LeadRow {
   id: string;
   createdAt: Date;
+  lastAdTouchAt?: Date | null;
   name: string | null;
   phone: string;
   contactStatus: Lead["contactStatus"];
@@ -350,6 +438,7 @@ export function toLead(row: LeadRow): Lead {
   return {
     ...row,
     createdAt: row.createdAt.toISOString(),
+    lastAdTouchAt: row.lastAdTouchAt?.toISOString() ?? null,
     callbackAt: row.callbackAt?.toISOString() ?? null,
     lastContactAt: row.lastContactAt?.toISOString() ?? null,
     location: row.location ?? UNASSIGNED_ASSIGNMENT_LABEL,
@@ -360,6 +449,7 @@ export function toLead(row: LeadRow): Lead {
 /** Cột nào sắp xếp bằng gì — cột nối bảng thì sắp theo tên đã join. */
 const SORTABLE: Record<string, SQLWrapper> = {
   createdAt: leads.createdAt,
+  lastAdTouchAt: sql`coalesce(${leads.lastAdTouchAt}, ${leads.createdAt})`,
   name: leads.name,
   phone: leads.phone,
   contactStatus: leads.contactStatus,
@@ -602,24 +692,47 @@ export async function queryLeadsByCriteria(
   return rows.map(toLead);
 }
 
+const attemptedAdCreativeCache = new Map<string, number>();
+const ATTEMPTED_AD_CREATIVE_TTL_MS = 30 * 60 * 1000;
+
 export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead | null> {
   const db = getDb();
-  const rows = await db
-    .select({
-      ...LEAD_SELECTION,
-      facebookPageName: facebookPages.name,
-      facebookAdId: leads.facebookAdId,
-      facebookCampaignId: leads.facebookCampaignId,
-      facebookFormId: leads.facebookFormId,
-    })
-    .from(leads)
-    .leftJoin(brands, eq(leads.brandId, brands.id))
-    .leftJoin(locations, eq(leads.locationId, locations.id))
-    .leftJoin(appUsers, eq(leads.assigneeId, appUsers.id))
-    .leftJoin(products, eq(leads.productId, products.id))
-    .leftJoin(facebookPages, eq(leads.facebookPageId, facebookPages.facebookPageId))
-    .where(and(eq(leads.id, id), ...scopeConditions(viewer)))
-    .limit(1);
+  const [rows, touchpointRows] = await Promise.all([
+    db
+      .select({
+        ...LEAD_SELECTION,
+        facebookPageName: facebookPages.name,
+        facebookAdId: leads.facebookAdId,
+        facebookCampaignId: leads.facebookCampaignId,
+        facebookFormId: leads.facebookFormId,
+      })
+      .from(leads)
+      .leftJoin(brands, eq(leads.brandId, brands.id))
+      .leftJoin(locations, eq(leads.locationId, locations.id))
+      .leftJoin(appUsers, eq(leads.assigneeId, appUsers.id))
+      .leftJoin(products, eq(leads.productId, products.id))
+      .leftJoin(facebookPages, eq(leads.facebookPageId, facebookPages.facebookPageId))
+      .where(and(eq(leads.id, id), ...scopeConditions(viewer)))
+      .limit(1),
+    db
+      .select({
+        id: leadTouchpoints.id,
+        channelDetail: leadTouchpoints.channelDetail,
+        facebookPageId: leadTouchpoints.facebookPageId,
+        facebookCampaignId: leadTouchpoints.facebookCampaignId,
+        campaignName: leadTouchpoints.campaignName,
+        facebookAdId: leadTouchpoints.facebookAdId,
+        adContent: leadTouchpoints.adContent,
+        adAccountId: leadTouchpoints.adAccountId,
+        postUrl: leadTouchpoints.postUrl,
+        rawMessage: leadTouchpoints.rawMessage,
+        touchedAt: leadTouchpoints.touchedAt,
+      })
+      .from(leadTouchpoints)
+      .where(eq(leadTouchpoints.leadId, id))
+      .orderBy(desc(leadTouchpoints.touchedAt))
+      .catch(() => []),
+  ]);
 
   if (!rows.length) return null;
   const raw = rows[0]!;
@@ -627,11 +740,12 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
 
   let resolvedCampaign = baseLead.campaign;
   let resolvedAdContent = baseLead.adContent;
-  let resolvedAdAccountId: string | null = null;
+  let resolvedAdAccountId: string | null =
+    touchpointRows.find((tp) => tp.adAccountId)?.adAccountId ?? null;
   let resolvedAttrs = { ...baseLead.attrs };
 
   // Tra cứu chính xác theo ID chuẩn của Meta (`facebookAdId` / `facebookCampaignId`) từ `meta_ad_insights`
-  if (raw.facebookAdId || raw.facebookCampaignId) {
+  if ((!resolvedAdAccountId || !resolvedCampaign || !resolvedAdContent) && (raw.facebookAdId || raw.facebookCampaignId)) {
     try {
       if (raw.facebookAdId) {
         const [adInsight] = await db
@@ -644,7 +758,9 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
           .where(and(eq(metaAdInsights.level, "ad"), eq(metaAdInsights.objectId, raw.facebookAdId)));
 
         if (adInsight) {
-          resolvedAdAccountId = adInsight.adAccountId ?? null;
+          if (!resolvedAdAccountId && adInsight.adAccountId) {
+            resolvedAdAccountId = adInsight.adAccountId;
+          }
           if (!resolvedCampaign && adInsight.campaignName) {
             resolvedCampaign = adInsight.campaignName;
           }
@@ -681,12 +797,18 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
     }
   }
 
-  // Nếu Lead có `facebookAdId` nhưng chưa từng tra cứu Creative chuẩn từ Meta API (VD: các lead cũ đang lưu tên bài QC tạm như "3"),
-  // tự động lấy Tiêu đề bài quảng cáo + Nội dung mở đầu + Link xem trước (`preview_shareable_link`) và lưu vĩnh viễn vào DB.
-  if (raw.facebookAdId && resolvedAttrs._ad_creative_v1 !== "1") {
+  // Nếu Lead có `facebookAdId` nhưng chưa từng tra cứu Creative chuẩn từ Meta API:
+  // đặt timeout ngắn (1.2s) + negative-cache cả trường hợp bài QC cũ đã xóa để không bao giờ chặn popup chi tiết lần 2.
+  const prevAttemptAt = raw.facebookAdId ? attemptedAdCreativeCache.get(raw.facebookAdId) : undefined;
+  const recentlyAttempted =
+    prevAttemptAt !== undefined && Date.now() - prevAttemptAt < ATTEMPTED_AD_CREATIVE_TTL_MS;
+
+  if (raw.facebookAdId && resolvedAttrs._ad_creative_v1 !== "1" && !recentlyAttempted) {
+    attemptedAdCreativeCache.set(raw.facebookAdId, Date.now());
     try {
       const adCreative = await lookupAdCreativeById(raw.facebookAdId, {
         pageId: raw.facebookPageId,
+        timeoutMs: 1200,
       });
       if (adCreative) {
         const rawAdName =
@@ -724,7 +846,7 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
         }
         resolvedAttrs = { ...resolvedAttrs, ...extraAttrs };
 
-        await db
+        void db
           .update(leads)
           .set({
             ...(resolvedAdContent ? { adContent: resolvedAdContent } : {}),
@@ -733,11 +855,56 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
           })
           .where(eq(leads.facebookAdId, raw.facebookAdId))
           .catch(() => {});
+      } else {
+        // Lưu cờ đã kiểm tra để các lần mở chi tiết sau không gọi lại Meta Graph API cho bài QC lịch sử đã xóa
+        resolvedAttrs = { ...resolvedAttrs, _ad_creative_v1: "1" };
+        void db
+          .update(leads)
+          .set({
+            attrs: sql`coalesce(${leads.attrs}, '{}'::jsonb) || '{"_ad_creative_v1":"1"}'::jsonb`,
+          })
+          .where(eq(leads.facebookAdId, raw.facebookAdId))
+          .catch(() => {});
       }
     } catch {
       // Không chặn mở chi tiết lead nếu Meta Graph API không phản hồi.
     }
   }
+
+  const allowAdAccount = canFilterByAdAccount(viewer.role);
+  const formattedTouchpoints: LeadTouchpoint[] =
+    touchpointRows.length > 0
+      ? touchpointRows.map((tp) => ({
+          id: tp.id,
+          channelDetail: tp.channelDetail,
+          facebookPageId: tp.facebookPageId ?? raw.facebookPageId ?? null,
+          facebookCampaignId: tp.facebookCampaignId ?? null,
+          campaignName: tp.campaignName ?? null,
+          facebookAdId: tp.facebookAdId ?? null,
+          adContent: tp.adContent ?? null,
+          adAccountId: allowAdAccount ? (tp.adAccountId ?? null) : null,
+          postUrl: tp.postUrl ?? null,
+          rawMessage: tp.rawMessage ?? null,
+          touchedAt: tp.touchedAt.toISOString(),
+        }))
+      : raw.source === "FACEBOOK" || resolvedCampaign || resolvedAdContent
+        ? [
+            {
+              id: `primary-${raw.id}`,
+              channelDetail: baseLead.channelDetail,
+              facebookPageId: raw.facebookPageId ?? null,
+              facebookCampaignId: raw.facebookCampaignId ?? null,
+              campaignName: resolvedCampaign ?? null,
+              facebookAdId: raw.facebookAdId ?? null,
+              adContent: resolvedAdContent ?? null,
+              adAccountId: allowAdAccount ? resolvedAdAccountId : null,
+              postUrl: resolvedAttrs._ad_post_url ?? null,
+              rawMessage:
+                resolvedAttrs.noi_dung_tin_nhan ?? resolvedAttrs.noi_dung_comment ?? null,
+              touchedAt: baseLead.createdAt,
+            },
+          ]
+        : [];
 
   return {
     ...baseLead,
@@ -750,6 +917,7 @@ export async function getLeadById(id: string, viewer: ViewerScope): Promise<Lead
     facebookCampaignId: raw.facebookCampaignId ?? null,
     facebookAdAccountId: canOpenMarketingLinks(viewer.role) ? resolvedAdAccountId : null,
     facebookFormId: raw.facebookFormId ?? null,
+    touchpoints: formattedTouchpoints,
   };
 }
 
@@ -1759,6 +1927,16 @@ export interface BrandOption {
   name: string;
 }
 
+export interface CampaignFilterOption {
+  value: string;
+  label: string;
+}
+
+export interface AdAccountFilterOption {
+  value: string;
+  label: string;
+}
+
 export interface ReferenceData {
   project: ProjectInfo | null;
   labels: CatalogLabels;
@@ -1768,9 +1946,15 @@ export interface ReferenceData {
   /** brand code → tên sản phẩm đang bật. */
   productsByBrand: Record<string, string[]>;
   attrFields?: AttrFieldRow[];
+  campaigns?: CampaignFilterOption[];
+  adAccounts?: AdAccountFilterOption[];
 }
 
-/** Danh mục cho các dropdown — đọc từ DB theo project và phạm vi người dùng. */
+/**
+ * Danh mục cho các dropdown — đọc từ DB theo project và phạm vi người dùng.
+ * Tối ưu hiệu năng: Gộp đọc project + brands + locations + products + attrFields + campaigns + adAccounts
+ * vào 1 round-trip SQL duy nhất thay vì mở 6–7 kết nối TLS song song tới Neon.
+ */
 export async function getReferenceData(projectId?: string | null, viewer?: ViewerScope): Promise<ReferenceData> {
   const db = getDb();
   const effectiveProjectId = projectId ?? viewer?.activeProjectId ?? undefined;
@@ -1784,6 +1968,8 @@ export async function getReferenceData(projectId?: string | null, viewer?: Viewe
       assignees: [],
       productsByBrand: {},
       attrFields: [],
+      campaigns: [],
+      adAccounts: [],
     };
   }
 
@@ -1793,7 +1979,6 @@ export async function getReferenceData(projectId?: string | null, viewer?: Viewe
       ? await getDefaultProject()
       : null;
   const resolvedProjectId = effectiveProjectId ?? project?.id;
-  const projectPromise = effectiveProjectId ? getProjectById(effectiveProjectId) : Promise.resolve(project);
 
   if (viewer && viewer.role !== "SUPER_ADMIN" && !resolvedProjectId) {
     return {
@@ -1804,8 +1989,15 @@ export async function getReferenceData(projectId?: string | null, viewer?: Viewe
       assignees: [],
       productsByBrand: {},
       attrFields: [],
+      campaigns: [],
+      adAccounts: [],
     };
   }
+
+  const allowAdAccount = viewer ? canFilterByAdAccount(viewer.role) : false;
+  const scope = viewer ? dataScope(viewer) : "all";
+  const visiblePageIds =
+    viewer && scope === "granted-pages" ? [...viewer.pageIds] : null;
 
   const assigneesPromise = viewer
     ? listAssignableStaff(viewer)
@@ -1822,40 +2014,169 @@ export async function getReferenceData(projectId?: string | null, viewer?: Viewe
         .orderBy(asc(appUsers.fullName))
         .then((rows) => rows.map((r) => r.name));
 
-  const [resolvedProject, brandRows, locationRows, assignees, productRows, attrFields] = await Promise.all([
-    projectPromise,
-    db
-      .select({ code: brands.code, name: brands.name })
-      .from(brands)
-      .where(and(eq(brands.active, true), resolvedProjectId ? eq(brands.projectId, resolvedProjectId) : undefined))
-      .orderBy(asc(brands.sortOrder), asc(brands.name)),
-    db
-      .select({ name: locations.name })
-      .from(locations)
-      .where(and(eq(locations.active, true), resolvedProjectId ? eq(locations.projectId, resolvedProjectId) : undefined))
-      .orderBy(asc(locations.sortOrder), asc(locations.name)),
+  const projectBrandCond = resolvedProjectId ? sql`and b.project_id = ${resolvedProjectId}` : sql``;
+  const projectLocCond = resolvedProjectId ? sql`and l.project_id = ${resolvedProjectId}` : sql``;
+  const projectProdCond = resolvedProjectId ? sql`and p.project_id = ${resolvedProjectId}` : sql``;
+  const tpScopeCond =
+    scope === "none"
+      ? sql`and false`
+      : visiblePageIds
+        ? visiblePageIds.length > 0
+          ? sql`and ld.facebook_page_id in (${sql.join(visiblePageIds.map((pid) => sql`${pid}`), sql`, `)})`
+          : sql`and false`
+        : resolvedProjectId
+          ? sql`and ld.project_id = ${resolvedProjectId}`
+          : sql``;
+
+  type BundledRefRow = {
+    project: {
+      id: string;
+      slug: string;
+      name: string;
+      brandLabel: string;
+      productLabel: string;
+      locationLabel: string;
+    } | null;
+    brands: BrandOption[] | null;
+    locations: string[] | null;
+    products: Array<{ brand: string; name: string }> | null;
+    attrFields: AttrFieldRow[] | null;
+    campaigns: CampaignFilterOption[] | null;
+    adAccounts: AdAccountFilterOption[] | null;
+  };
+
+  const [assignees, bundledRows] = await Promise.all([
     assigneesPromise,
-    db
-      .select({ brand: brands.code, name: products.name })
-      .from(products)
-      .innerJoin(brands, eq(products.brandId, brands.id))
-      .where(and(eq(products.active, true), resolvedProjectId ? eq(products.projectId, resolvedProjectId) : undefined))
-      .orderBy(asc(brands.sortOrder), asc(brands.code), asc(products.name)),
-    resolvedProjectId ? listAttrFields(resolvedProjectId, { activeOnly: true }) : Promise.resolve([]),
+    db.execute<BundledRefRow>(sql`
+      select
+        ${
+          resolvedProjectId
+            ? sql`(
+                select json_build_object(
+                  'id', pr.id,
+                  'slug', pr.slug,
+                  'name', pr.name,
+                  'brandLabel', pr.brand_label,
+                  'productLabel', pr.product_label,
+                  'locationLabel', pr.location_label
+                )
+                from projects pr
+                where pr.id = ${resolvedProjectId}
+                limit 1
+              )`
+            : sql`null::json`
+        } as "project",
+        (
+          select coalesce(json_agg(json_build_object('code', b.code, 'name', b.name) order by b.sort_order asc, b.name asc), '[]'::json)
+          from ${brands} b
+          where b.active = true ${projectBrandCond}
+        ) as "brands",
+        (
+          select coalesce(json_agg(l.name order by l.sort_order asc, l.name asc), '[]'::json)
+          from ${locations} l
+          where l.active = true ${projectLocCond}
+        ) as "locations",
+        (
+          select coalesce(json_agg(json_build_object('brand', b.code, 'name', p.name) order by b.sort_order asc, b.code asc, p.name asc), '[]'::json)
+          from ${products} p
+          inner join ${brands} b on p.brand_id = b.id
+          where p.active = true ${projectProdCond}
+        ) as "products",
+        ${
+          resolvedProjectId
+            ? sql`(
+                select coalesce(
+                  json_agg(
+                    json_build_object(
+                      'id', af.id,
+                      'projectId', af.project_id,
+                      'key', af.key,
+                      'label', af.label,
+                      'fieldType', af.field_type,
+                      'options', af.options,
+                      'required', af.required,
+                      'sortOrder', af.sort_order,
+                      'active', af.active
+                    )
+                    order by af.sort_order asc, af.created_at asc
+                  ),
+                  '[]'::json
+                )
+                from ${projectAttrFields} af
+                where af.project_id = ${resolvedProjectId} and af.active = true
+              )`
+            : sql`'[]'::json`
+        } as "attrFields",
+        (
+          select coalesce(json_agg(json_build_object('value', c.val, 'label', c.lbl) order by c.lbl asc), '[]'::json)
+          from (
+            select distinct
+              coalesce(nullif(tp.campaign_name, ''), tp.facebook_campaign_id) as val,
+              coalesce(nullif(tp.campaign_name, ''), tp.facebook_campaign_id) as lbl
+            from ${leadTouchpoints} tp
+            inner join ${leads} ld on ld.id = tp.lead_id
+            where coalesce(nullif(tp.campaign_name, ''), tp.facebook_campaign_id) is not null
+              ${tpScopeCond}
+            limit 200
+          ) c
+        ) as "campaigns",
+        ${
+          allowAdAccount
+            ? sql`(
+                select coalesce(json_agg(json_build_object('value', a.acct, 'label', 'TKQC ' || a.acct) order by a.acct asc), '[]'::json)
+                from (
+                  select distinct tp.ad_account_id as acct
+                  from ${leadTouchpoints} tp
+                  inner join ${leads} ld on ld.id = tp.lead_id
+                  where tp.ad_account_id is not null and tp.ad_account_id <> ''
+                    ${tpScopeCond}
+                  limit 100
+                ) a
+              )`
+            : sql`'[]'::json`
+        } as "adAccounts"
+    `),
   ]);
 
+  const bundle = bundledRows[0];
+  const resolvedProjectRow = bundle?.project
+    ? {
+        id: bundle.project.id,
+        slug: bundle.project.slug,
+        name: bundle.project.name,
+        brandLabel: bundle.project.brandLabel,
+        productLabel: bundle.project.productLabel,
+        locationLabel: bundle.project.locationLabel,
+      }
+    : project;
+
   const productsByBrand: Record<string, string[]> = {};
-  for (const row of productRows) {
+  for (const row of bundle?.products ?? []) {
     (productsByBrand[row.brand] ??= []).push(row.name);
   }
 
+  const projectInfo: ProjectInfo | null = resolvedProjectRow
+    ? {
+        id: resolvedProjectRow.id,
+        slug: resolvedProjectRow.slug,
+        name: resolvedProjectRow.name,
+        labels: {
+          brand: resolvedProjectRow.brandLabel || DEFAULT_CATALOG_LABELS.brand,
+          product: resolvedProjectRow.productLabel || DEFAULT_CATALOG_LABELS.product,
+          location: resolvedProjectRow.locationLabel || DEFAULT_CATALOG_LABELS.location,
+        },
+      }
+    : null;
+
   return {
-    project: resolvedProject ? toProjectInfo(resolvedProject) : null,
-    labels: getCatalogLabels(resolvedProject),
-    brands: brandRows,
-    locations: locationRows.map((r) => r.name),
+    project: projectInfo,
+    labels: projectInfo ? projectInfo.labels : getCatalogLabels(null),
+    brands: bundle?.brands ?? [],
+    locations: bundle?.locations ?? [],
     assignees,
     productsByBrand,
-    attrFields,
+    attrFields: bundle?.attrFields ?? [],
+    campaigns: bundle?.campaigns ?? [],
+    adAccounts: bundle?.adAccounts ?? [],
   };
 }

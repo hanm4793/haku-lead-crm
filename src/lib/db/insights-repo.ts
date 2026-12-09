@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
 
 import { getDb } from "./client";
 import { facebookPages, leads, metaAdInsights, metaSyncRuns } from "./schema";
@@ -82,6 +82,8 @@ function utcDate(value: string, label: string): Date {
   return date;
 }
 
+const NON_EMPTY_INSIGHT_METRIC_SQL = sql`(coalesce(${metaAdInsights.spend}, 0) > 0 or coalesce(${metaAdInsights.impressions}, 0) > 0 or coalesce(${metaAdInsights.clicks}, 0) > 0 or coalesce(${metaAdInsights.leads}, 0) > 0)`;
+
 export async function listCampaignInsights(
   range?: {
     from: string;
@@ -91,7 +93,7 @@ export async function listCampaignInsights(
 ): Promise<InsightRow[]> {
   if (pageIds && pageIds.length === 0) return [];
   const bounds = range ? boundedRange(range) : null;
-  const parts = [eq(metaAdInsights.level, "campaign")];
+  const parts = [eq(metaAdInsights.level, "campaign"), NON_EMPTY_INSIGHT_METRIC_SQL];
   if (bounds) {
     parts.push(
       gte(metaAdInsights.dateStart, bounds.from),
@@ -124,7 +126,7 @@ export async function listCampaignInsights(
     })
     .from(metaAdInsights)
     .where(and(...parts))
-    .orderBy(desc(metaAdInsights.dateStart), asc(metaAdInsights.objectName));
+    .orderBy(desc(metaAdInsights.dateStart));
 
   return rows.map(({ dateStart, ...row }) => ({
     ...row,
@@ -138,7 +140,7 @@ export async function listAdInsights(
 ): Promise<AdInsightRow[]> {
   if (pageIds && pageIds.length === 0) return [];
   const bounds = range ? boundedRange(range) : null;
-  const parts = [eq(metaAdInsights.level, "ad")];
+  const parts = [eq(metaAdInsights.level, "ad"), NON_EMPTY_INSIGHT_METRIC_SQL];
   if (bounds) {
     parts.push(
       gte(metaAdInsights.dateStart, bounds.from),
@@ -166,7 +168,7 @@ export async function listAdInsights(
     })
     .from(metaAdInsights)
     .where(and(...parts))
-    .orderBy(desc(metaAdInsights.dateStart), asc(metaAdInsights.objectName));
+    .orderBy(desc(metaAdInsights.dateStart));
 
   return rows.map(({ dateStart, ...row }) => ({
     ...row,

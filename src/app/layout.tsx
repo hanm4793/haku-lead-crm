@@ -63,10 +63,14 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   let projects: ProjectInfo[] = [];
   const activeProjectId: string | null = viewer?.activeProjectId ?? null;
   if (viewer && isDatabaseConfigured()) {
-    try {
-      projects = await listProjectsForSwitcher(toProjectViewer(viewer));
-    } catch {
-      // Chưa có project — shell vẫn mở, super admin tạo trong Cài đặt.
+    if (viewer.accessibleProjects) {
+      projects = viewer.accessibleProjects;
+    } else {
+      try {
+        projects = await listProjectsForSwitcher(toProjectViewer(viewer));
+      } catch {
+        // Chưa có project — shell vẫn mở, super admin tạo trong Cài đặt.
+      }
     }
   }
 

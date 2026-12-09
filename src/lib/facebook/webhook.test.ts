@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { facebookMessengerReferrals, leads } from "@/lib/db/schema";
+import { activityLogs, facebookMessengerReferrals, leads, leadTouchpoints } from "@/lib/db/schema";
 
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   graphGet: vi.fn(),
   graphPost: vi.fn(),
   notifyNewFacebookLeads: vi.fn(async () => {}),
+  notifyReturningLeadReengaged: vi.fn(async () => {}),
 }));
 
 vi.mock("@/lib/db/client", () => ({ getDb: mocks.getDb }));
@@ -24,7 +25,10 @@ vi.mock("@/lib/db/project-repo", () => ({ getDefaultProject: mocks.getDefaultPro
 vi.mock("./ad-creative-lookup", () => ({ lookupAdCreativeById: mocks.lookupAdCreativeById }));
 vi.mock("./page-tokens", () => ({ resolvePageAccessTokens: mocks.resolvePageAccessTokens }));
 vi.mock("./graph-client", () => ({ graphGet: mocks.graphGet, graphPost: mocks.graphPost }));
-vi.mock("@/lib/push/web-push", () => ({ notifyNewFacebookLeads: mocks.notifyNewFacebookLeads }));
+vi.mock("@/lib/push/web-push", () => ({
+  notifyNewFacebookLeads: mocks.notifyNewFacebookLeads,
+  notifyReturningLeadReengaged: mocks.notifyReturningLeadReengaged,
+}));
 
 import {
   processFacebookWebhookPayload,
@@ -265,5 +269,144 @@ describe("processFacebookWebhookPayload", () => {
       campaign: null,
       adContent: null,
     });
+  });
+
+  it("records new touchpoint, preserves original createdAt, resets FAIL/contacted lead to new registration, logs activity, and notifies assigned Sale when returning customer sends phone on a new ad", async () => {
+    const originalCreatedAt = new Date("2026-06-15T08:00:00.000Z");
+    const updatedPatches: Array<Record<string, unknown>> = [];
+    const insertedTouchpoints: Array<Record<string, unknown>> = [];
+    const insertedLogs: Array<Record<string, unknown>> = [];
+
+    const db = {
+      select: vi.fn(() => ({
+        from: vi.fn((table: unknown) => ({
+          where: vi.fn(() => {
+            if (table === leads) {
+              return {
+                orderBy: vi.fn(() => ({
+                  limit: vi.fn(async () => [
+                    {
+                      id: "existing-lead-1",
+                      facebookLeadId: "form_old_1",
+                      channelDetail: "FORM",
+                      name: "Nguyễn Văn Cũ",
+                      phone: "0988777666",
+                      contactStatus: "DA_LIEN_HE",
+                      category: "FAIL",
+                      assigneeId: "sale-user-1",
+                      projectId: "proj-1",
+                      createdAt: originalCreatedAt,
+                      lastAdTouchAt: originalCreatedAt,
+                      lastContactAt: new Date("2026-06-16T09:00:00.000Z"),
+                      campaign: "Chiến dịch Cũ T6",
+                      adContent: "Bài QC Cũ",
+                      facebookAdId: "ad-old",
+                      facebookCampaignId: "camp-old",
+                      careNote: "Khách hẹn cuối năm mua",
+                      attrs: {},
+                    },
+                  ]),
+                })),
+              };
+            }
+            return { limit: vi.fn(async () => []) };
+          }),
+        })),
+      })),
+      insert: vi.fn((table: unknown) => ({
+        values: vi.fn((vals: Record<string, unknown>) => {
+          if (table === leadTouchpoints) {
+            insertedTouchpoints.push(vals);
+            return {
+              onConflictDoNothing: vi.fn(() => ({
+                returning: vi.fn(async () => [{ id: "tp-new-1" }]),
+              })),
+            };
+          }
+          if (table === activityLogs) {
+            insertedLogs.push(vals);
+            return Promise.resolve([]);
+          }
+          return {
+            onConflictDoUpdate: vi.fn(async () => undefined),
+            returning: vi.fn(async () => []),
+          };
+        }),
+      })),
+      update: vi.fn(() => ({
+        set: vi.fn((patch: Record<string, unknown>) => {
+          updatedPatches.push(patch);
+          return {
+            where: vi.fn(async () => []),
+          };
+        }),
+      })),
+      transaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(db)),
+    };
+    mocks.getDb.mockReturnValue(db);
+
+    const reengageTs = new Date("2026-12-09T04:00:00.000Z").getTime();
+    const res = await processFacebookWebhookPayload({
+      object: "page",
+      entry: [
+        {
+          id: "page-thaco",
+          messaging: [
+            {
+              sender: { id: "psid_returning" },
+              recipient: { id: "page-thaco" },
+              timestamp: reengageTs,
+              message: {
+                mid: "m_reengage_99",
+                text: "Em tư vấn lại giúp anh số 0988777666 nhé",
+                referral: {
+                  source: "ADS",
+                  type: "OPEN_THREAD",
+                  ad_id: "120253708603270658",
+                },
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(res).toEqual({
+      referralsSaved: 1,
+      leadsImported: 0,
+      leadsUpdated: 1,
+      errors: 0,
+    });
+    expect(insertedTouchpoints).toHaveLength(1);
+    expect(insertedTouchpoints[0]).toMatchObject({
+      leadId: "existing-lead-1",
+      touchpointKey: "msg:m_reengage_99",
+      campaignName: "Chiến dịch Mazda CX-5 T12",
+      facebookCampaignId: "camp-cx5",
+    });
+
+    const leadUpdatePatch = updatedPatches[updatedPatches.length - 1];
+    expect(leadUpdatePatch).toMatchObject({
+      contactStatus: "CHUA_LIEN_HE",
+      category: "CHUA_PHAN_LOAI",
+      failReason: null,
+      campaign: "Chiến dịch Mazda CX-5 T12",
+      lastAdTouchAt: new Date(reengageTs),
+    });
+    expect(leadUpdatePatch).not.toHaveProperty("createdAt");
+
+    expect(insertedLogs).toHaveLength(1);
+    expect(insertedLogs[0]).toMatchObject({
+      leadId: "existing-lead-1",
+      kind: "STATUS_CHANGE",
+    });
+    expect(mocks.notifyReturningLeadReengaged).toHaveBeenCalledWith([
+      expect.objectContaining({
+        leadId: "existing-lead-1",
+        assigneeId: "sale-user-1",
+        phone: "0988777666",
+        campaignName: "Chiến dịch Mazda CX-5 T12",
+      }),
+    ]);
   });
 });

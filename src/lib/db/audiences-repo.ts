@@ -1,8 +1,11 @@
 import { and, desc, eq, gte, inArray, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 
 import {
+  countPrecomputedAudienceStats,
   deduplicateAudienceContacts,
   ensureCrmPrefix,
+  extractAudienceEmail,
+  normalizeAudiencePhone,
   stripCrmPrefix,
   type AudienceBuildResult,
   type AudienceContact,
@@ -169,6 +172,31 @@ function buildAudienceWhereConditions(
   return conds;
 }
 
+/** Chỉ trích xuất đúng trường email từ JSONB `attrs` với các kênh có thể chứa email (Form/Manual/Web), tránh giải nén TOAST trên hàng chục nghìn tin nhắn Messenger. */
+const LIGHTWEIGHT_EMAIL_ATTRS_SQL = sql<Record<string, string> | null>`case
+  when ${leads.channelDetail} in ('TIN_NHAN', 'COMMENT') then null
+  when coalesce(
+    ${leads.attrs}->>'email',
+    ${leads.attrs}->>'e_mail',
+    ${leads.attrs}->>'e-mail',
+    ${leads.attrs}->>'mail',
+    ${leads.attrs}->>'dia_chi_email',
+    ${leads.attrs}->>'email_address'
+  ) is not null
+  then jsonb_build_object(
+    'email',
+    coalesce(
+      ${leads.attrs}->>'email',
+      ${leads.attrs}->>'e_mail',
+      ${leads.attrs}->>'e-mail',
+      ${leads.attrs}->>'mail',
+      ${leads.attrs}->>'dia_chi_email',
+      ${leads.attrs}->>'email_address'
+    )
+  )
+  else null
+end`;
+
 /** Truy vấn danh sách lead thô khớp với bộ lọc của tệp khách hàng. */
 export async function queryAudienceRawLeads(input: {
   projectId?: string | null;
@@ -182,7 +210,7 @@ export async function queryAudienceRawLeads(input: {
       id: leads.id,
       name: leads.name,
       phone: leads.phone,
-      attrs: leads.attrs,
+      attrs: LIGHTWEIGHT_EMAIL_ATTRS_SQL,
       category: leads.category,
       contactStatus: leads.contactStatus,
       failReason: leads.failReason,
@@ -308,47 +336,67 @@ function matchesAudienceFiltersInMemory(
 
 /** Lấy danh sách các tệp khách hàng đã lưu kèm số lượng khách thực tế (live count). */
 export async function listAudienceSegments(projectId?: string | null): Promise<AudienceSegmentView[]> {
-  await ensureAudienceSegmentsTable();
   const db = getDb();
 
-  const rows = await db
-    .select({
-      id: audienceSegments.id,
-      name: audienceSegments.name,
-      description: audienceSegments.description,
-      projectId: audienceSegments.projectId,
-      projectName: projects.name,
-      filters: audienceSegments.filters,
-      facebookAdAccountId: audienceSegments.facebookAdAccountId,
-      facebookAudienceId: audienceSegments.facebookAudienceId,
-      lastSyncedAt: audienceSegments.lastSyncedAt,
-      lastSyncCount: audienceSegments.lastSyncCount,
-      lastSyncStatus: audienceSegments.lastSyncStatus,
-      lastSyncMessage: audienceSegments.lastSyncMessage,
-      createdAt: audienceSegments.createdAt,
-      updatedAt: audienceSegments.updatedAt,
-    })
-    .from(audienceSegments)
-    .leftJoin(projects, eq(audienceSegments.projectId, projects.id))
-    .where(projectId ? eq(audienceSegments.projectId, projectId) : undefined)
-    .orderBy(desc(audienceSegments.createdAt));
+  let rows;
+  try {
+    rows = await db
+      .select({
+        id: audienceSegments.id,
+        name: audienceSegments.name,
+        description: audienceSegments.description,
+        projectId: audienceSegments.projectId,
+        projectName: projects.name,
+        filters: audienceSegments.filters,
+        facebookAdAccountId: audienceSegments.facebookAdAccountId,
+        facebookAudienceId: audienceSegments.facebookAudienceId,
+        lastSyncedAt: audienceSegments.lastSyncedAt,
+        lastSyncCount: audienceSegments.lastSyncCount,
+        lastSyncStatus: audienceSegments.lastSyncStatus,
+        lastSyncMessage: audienceSegments.lastSyncMessage,
+        createdAt: audienceSegments.createdAt,
+        updatedAt: audienceSegments.updatedAt,
+      })
+      .from(audienceSegments)
+      .leftJoin(projects, eq(audienceSegments.projectId, projects.id))
+      .where(projectId ? eq(audienceSegments.projectId, projectId) : undefined)
+      .orderBy(desc(audienceSegments.createdAt));
+  } catch {
+    await ensureAudienceSegmentsTable();
+    return [];
+  }
 
   if (rows.length === 0) return [];
 
-  // Chỉ tải toàn bộ lead 1 lần duy nhất thay vì chạy N câu query cho N tệp KH.
-  const allLeadRows: FilterableLeadRow[] = await db
+  // Nếu tất cả các tệp KH đều giới hạn trong các Project cụ thể, đẩy điều kiện lọc `project_id IN (...)` xuống SQL để không kéo toàn bộ 44k+ lead của các dự án khác qua mạng.
+  let canScopeByProject = true;
+  const neededProjectIds = new Set<string>();
+  for (const row of rows) {
+    const filterProjs = (row.filters?.projectIds ?? []).map((id) => id.trim()).filter(Boolean);
+    if (filterProjs.length > 0) {
+      for (const pid of filterProjs) neededProjectIds.add(pid);
+    } else if (row.projectId) {
+      neededProjectIds.add(row.projectId);
+    } else {
+      canScopeByProject = false;
+      break;
+    }
+  }
+
+  // Chỉ tải các cột định danh gọn nhẹ (không kéo full JSONB `attrs` 30MB+ và không cần tên khách) 1 lần duy nhất.
+  const allLeadRows = await db
     .select({
       id: leads.id,
-      name: leads.name,
+      name: sql<string | null>`null`,
       phone: leads.phone,
-      attrs: leads.attrs,
+      attrs: LIGHTWEIGHT_EMAIL_ATTRS_SQL,
       category: leads.category,
       contactStatus: leads.contactStatus,
       failReason: leads.failReason,
       source: leads.source,
       facebookPageId: leads.facebookPageId,
       facebookPageName: sql<string | null>`null`,
-      facebookLeadId: leads.facebookLeadId,
+      facebookLeadId: sql<string | null>`null`,
       createdAt: leads.createdAt,
       projectId: leads.projectId,
       campaign: leads.campaign,
@@ -358,15 +406,26 @@ export async function listAudienceSegments(projectId?: string | null): Promise<A
       locationId: leads.locationId,
     })
     .from(leads)
-    .orderBy(desc(leads.createdAt))
-    .catch(() => []);
+    .where(
+      canScopeByProject && neededProjectIds.size > 0
+        ? inArray(leads.projectId, [...neededProjectIds])
+        : undefined,
+    )
+    .catch(() => [] as FilterableLeadRow[]);
+
+  // Chuẩn hóa SĐT & Email đúng 1 lần trên tập Lead thay vì chuẩn hóa + băm SHA-256 lặp lại N lần cho N tệp KH.
+  const precomputedLeads = allLeadRows.map((lead) => ({
+    lead,
+    phoneLocal: normalizeAudiencePhone(lead.phone)?.local ?? null,
+    email: extractAudienceEmail(lead.attrs),
+  }));
 
   return rows.map((row) => {
     const filters = row.filters ?? {};
-    const matchedLeads = allLeadRows.filter((lead) =>
-      matchesAudienceFiltersInMemory(lead, row.projectId, filters),
+    const matchedItems = precomputedLeads.filter((item) =>
+      matchesAudienceFiltersInMemory(item.lead, row.projectId, filters),
     );
-    const built = deduplicateAudienceContacts(matchedLeads);
+    const stats = countPrecomputedAudienceStats(matchedItems);
 
     return {
       id: row.id,
@@ -383,10 +442,10 @@ export async function listAudienceSegments(projectId?: string | null): Promise<A
       lastSyncMessage: row.lastSyncMessage ?? null,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
-      liveRawLeads: built.stats.totalMatchedLeads,
-      liveUniqueContacts: built.stats.uniqueContacts,
-      liveValidPhones: built.stats.validPhones,
-      liveValidEmails: built.stats.validEmails,
+      liveRawLeads: stats.totalMatchedLeads,
+      liveUniqueContacts: stats.uniqueContacts,
+      liveValidPhones: stats.validPhones,
+      liveValidEmails: stats.validEmails,
     };
   });
 }

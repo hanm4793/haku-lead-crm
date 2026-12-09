@@ -74,9 +74,26 @@ export interface ProjectInfo {
   labels: CatalogLabels;
 }
 
+export interface LeadTouchpoint {
+  id: string;
+  channelDetail: ChannelDetail;
+  facebookPageId: string | null;
+  facebookCampaignId: string | null;
+  campaignName: string | null;
+  facebookAdId: string | null;
+  adContent: string | null;
+  /** Mã TKQC Meta (`act_...`) — chỉ cấp cho role có quyền `canFilterByAdAccount` / `canOpenMarketingLinks`. */
+  adAccountId: string | null;
+  postUrl: string | null;
+  rawMessage: string | null;
+  touchedAt: string;
+}
+
 export interface Lead {
   id: string;
   createdAt: string;
+  /** Thời điểm khách tương tác quảng cáo / để lại SĐT gần nhất (giữ `createdAt` làm ngày tạo lần đầu). */
+  lastAdTouchAt?: string | null;
   name: string | null;
   phone: string;
   contactStatus: ContactStatus;
@@ -115,6 +132,8 @@ export interface Lead {
   facebookAdAccountId?: string | null;
   /** Meta Lead Form ID chuẩn gắn với lead (nếu có). */
   facebookFormId?: string | null;
+  /** Lịch sử toàn bộ Chiến dịch / Bài QC / TKQC mà Lead đã tương tác (nạp khi mở chi tiết lead). */
+  touchpoints?: LeadTouchpoint[];
 }
 
 export interface LeadFilters {
@@ -122,6 +141,8 @@ export interface LeadFilters {
   tab: "ALL" | "CHUA_LIEN_HE" | "DA_LIEN_HE" | "QUA_HAN";
   dateFrom: string | null;
   dateTo: string | null;
+  /** Mặc định `true`: khi lọc khoảng ngày sẽ khớp cả khách cũ tương tác/đăng ký lại trong kỳ (vẫn đếm 1 Lead). */
+  includeReengaged?: boolean;
   sources: LeadSource[];
   channelDetails: ChannelDetail[];
   /** Brand codes. */
@@ -133,6 +154,10 @@ export interface LeadFilters {
   failReasons: FailReason[];
   /** Meta Page IDs — lọc lead theo Fanpage nguồn. */
   facebookPageIds: string[];
+  /** Lọc theo Chiến dịch (khớp mọi điểm chạm trong `lead_touchpoints` — cả ID lẫn tên chiến dịch). */
+  campaigns?: string[];
+  /** Lọc theo Tài khoản quảng cáo TKQC (`act_...` trong `lead_touchpoints` — chỉ Super Admin). */
+  adAccountIds?: string[];
 }
 
 export interface LeadKpis {

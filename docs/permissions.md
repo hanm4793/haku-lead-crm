@@ -43,6 +43,7 @@ Super admin bỏ qua danh sách fanpage. Partner admin dùng fanpage được g�
 | Số liệu báo cáo | Mọi fanpage | Cùng phạm vi lead | Không vào màn |
 | Ads và chiến dịch marketing | Mọi dòng thuộc fanpage của **project đang xem** (switcher). Không gắn page → ẩn khi đã chọn project | Không vào màn | Không vào màn |
 | Liên kết sang màn Marketing & Meta Ads Manager từ chi tiết Lead (`canOpenMarketingLinks`) | Có (`facebookAdAccountId` + link `/marketing` & Ads Manager) | Không (chỉ xem tên chiến dịch/QC và mở bài post Facebook công khai nếu có) | Không (chỉ xem tên chiến dịch/QC và mở bài post Facebook công khai nếu có) |
+| Lịch sử đa điểm chạm Chiến dịch & lọc Lead theo Chiến dịch / TKQC (`lead_touchpoints`, `canFilterByAdAccount`) | Xem mọi đợt Chiến dịch + mã TKQC (`act_...`) & lọc theo cả Chiến dịch lẫn TKQC | Xem lịch sử Chiến dịch/Bài QC & lọc theo Chiến dịch trong fanpage được gán (ẩn mã TKQC) | Xem lịch sử Chiến dịch/Bài QC & lọc theo Chiến dịch trong fanpage của partner (ẩn mã TKQC) |
 | Sinh tệp khách hàng (Audience), Tệp tương tự (Lookalike 1%–10%), Chân dung đã lưu (Saved Audience) & Phân tích nhân khẩu học Fanpage (`canManageAudiences`) | Có | Không | Không |
 | Giao / đổi người phụ trách lead (`canAssignLead`) | Có | Có | Không |
 | Người được giao lead | Mọi nhân viên đang hoạt động | Nhân viên cùng partner | Nhân viên cùng partner |
