@@ -98,6 +98,8 @@ async function handleSync(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const kindParam = (searchParams.get("kind") ?? "all").toLowerCase();
   const force = searchParams.get("force") === "1" || searchParams.get("force") === "true";
+  const includeBackfill =
+    searchParams.get("backfill") === "1" || searchParams.get("backfill") === "true";
   const minInterval = Math.max(0, Number(searchParams.get("minInterval") ?? (force ? 0 : 10)) || 0);
 
   const shouldRunCleanup = kindParam === "cleanup";
@@ -187,10 +189,12 @@ async function handleSync(request: NextRequest) {
         try {
           const result = await syncFacebookLeads(force ? undefined : { recentDays: 3 });
           leadsOutcome = { status: "synced", result };
-          backfillOutcome = await autoContinuePendingMessengerBackfills({
-            maxPages: 3,
-            pagesPerStep: 2,
-          }).catch(() => null);
+          backfillOutcome = includeBackfill
+            ? await autoContinuePendingMessengerBackfills({
+                maxPages: 3,
+                pagesPerStep: 2,
+              }).catch(() => null)
+            : null;
           didSyncAny = true;
         } catch (err) {
           leadsOutcome = {

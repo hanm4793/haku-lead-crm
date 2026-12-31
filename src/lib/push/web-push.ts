@@ -454,8 +454,9 @@ export async function runScheduledPushReminders(options?: {
   let digestNotificationsSent = 0;
 
   // --- PHẦN 1: Nhắc lịch hẹn gọi lại (callbackAt) ---
-  const windowFrom = new Date(now.getTime() - 30 * 60 * 1000);
-  const windowTo = new Date(now.getTime() + 15 * 60 * 1000);
+  // Cửa sổ [-35m, +30m] khớp với chu kỳ cron 30 phút để đảm bảo không sót lịch hẹn và tiết kiệm wake-up DB
+  const windowFrom = new Date(now.getTime() - 35 * 60 * 1000);
+  const windowTo = new Date(now.getTime() + 30 * 60 * 1000);
 
   const dueLeads = await db
     .select({

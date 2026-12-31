@@ -511,8 +511,8 @@ export function MarketingPage({
   }
 
   const [autoSyncMinutes, setAutoSyncMinutes] = React.useState<string>(() => {
-    if (typeof window === "undefined") return "30";
-    return window.localStorage.getItem("semtop_auto_sync_minutes") ?? "30";
+    if (typeof window === "undefined") return "0";
+    return window.localStorage.getItem("semtop_auto_sync_minutes") ?? "0";
   });
 
   const handleAutoSyncChange = (value: string) => {
@@ -530,6 +530,10 @@ export function MarketingPage({
   const runBackgroundAutoSync = React.useCallback(
     async (intervalMinutes: number) => {
       if (!canSync || !configured || pending) return;
+      // Không gọi đồng bộ ngầm khi tab đang ẩn hoặc ngoài khung giờ làm việc VN (08:00–21:00) để tránh đánh thức Neon DB 24/7
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      const vnHour = (new Date().getUTCHours() + 7) % 24;
+      if (vnHour < 8 || vnHour >= 21) return;
       try {
         const insightsRes = await fetch(`/api/cron/facebook-sync?kind=insights&minInterval=${intervalMinutes}`, {
           method: "POST",
