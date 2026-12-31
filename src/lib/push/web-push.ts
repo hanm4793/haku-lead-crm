@@ -571,9 +571,9 @@ export async function runScheduledPushReminders(options?: {
       });
       digestNotificationsSent += res.sent;
     }
-  }
 
-  await pruneOldPushLogs(30).catch(() => undefined);
+    await pruneOldPushLogs(30).catch(() => undefined);
+  }
 
   return {
     configured: true,

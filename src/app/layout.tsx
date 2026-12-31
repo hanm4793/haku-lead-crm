@@ -2,10 +2,11 @@ import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans } from "next/font/google";
 
 import { AppShell } from "@/components/layout/app-shell";
+import { DatabaseErrorNotice } from "@/components/layout/database-error-notice";
 import { ToastProvider } from "@/components/providers/toast-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getScopedViewer } from "@/lib/auth/viewer";
-import { isDatabaseConfigured } from "@/lib/db/client";
+import { classifyDatabaseError, isDatabaseConfigured, type DatabaseErrorKind } from "@/lib/db/client";
 import { listProjectsForSwitcher, toProjectViewer } from "@/lib/db/project-repo";
 import type { ProjectInfo } from "@/lib/types";
 
@@ -58,7 +59,27 @@ export const metadata: Metadata = {
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const viewer = await getScopedViewer();
+  let viewer: Awaited<ReturnType<typeof getScopedViewer>> = null;
+  let dbErrorKind: DatabaseErrorKind | null = null;
+
+  try {
+    viewer = await getScopedViewer();
+  } catch (err) {
+    dbErrorKind = classifyDatabaseError(err);
+    if (!dbErrorKind) {
+      throw err;
+    }
+  }
+
+  if (dbErrorKind) {
+    return (
+      <html lang="vi" className={plusJakarta.variable}>
+        <body className="min-h-dvh bg-background font-sans antialiased selection:bg-primary/15 selection:text-primary">
+          <DatabaseErrorNotice kind={dbErrorKind} />
+        </body>
+      </html>
+    );
+  }
 
   let projects: ProjectInfo[] = [];
   const activeProjectId: string | null = viewer?.activeProjectId ?? null;

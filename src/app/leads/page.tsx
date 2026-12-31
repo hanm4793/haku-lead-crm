@@ -1,11 +1,12 @@
 import { redirect } from "next/navigation";
 
+import { DatabaseErrorNotice } from "@/components/layout/database-error-notice";
 import { LeadsPage } from "@/components/leads/leads-page";
 import { NowProvider } from "@/components/providers/now-provider";
 import { isPageVisible } from "@/lib/auth/roles";
 import { getScopedViewer } from "@/lib/auth/viewer";
 import { catalogOptionsFromReference, DEFAULT_LEAD_CATALOG } from "@/lib/catalog";
-import { isDatabaseConfigured } from "@/lib/db/client";
+import { classifyDatabaseError, isDatabaseConfigured } from "@/lib/db/client";
 import { listFacebookPages } from "@/lib/db/facebook-pages-repo";
 import { getReferenceData, queryLeadPage } from "@/lib/db/leads-repo";
 import { EMPTY_FILTERS } from "@/lib/filters";
@@ -41,20 +42,36 @@ export default async function Page() {
     );
   }
 
-  const viewer = await getScopedViewer();
+  let viewer: Awaited<ReturnType<typeof getScopedViewer>> = null;
+  try {
+    viewer = await getScopedViewer();
+  } catch (err) {
+    const dbErr = classifyDatabaseError(err);
+    if (dbErr) return <DatabaseErrorNotice kind={dbErr} />;
+    throw err;
+  }
   if (!viewer) redirect("/login");
 
   const projectId = viewer.activeProjectId ?? undefined;
   const now = new Date();
-  const [initialData, facebookPages, reference] = await Promise.all([
-    queryLeadPage({ ...INITIAL_REQUEST, includeAttrs: true, now }, viewer),
-    projectId
-      ? listFacebookPages({ projectId })
-      : viewer.role === "SUPER_ADMIN"
-        ? listFacebookPages()
-        : Promise.resolve([]),
-    getReferenceData(projectId, viewer).catch(() => null),
-  ]);
+  let initialData: Awaited<ReturnType<typeof queryLeadPage>>;
+  let facebookPages: Awaited<ReturnType<typeof listFacebookPages>>;
+  let reference: Awaited<ReturnType<typeof getReferenceData>> | null;
+  try {
+    [initialData, facebookPages, reference] = await Promise.all([
+      queryLeadPage({ ...INITIAL_REQUEST, includeAttrs: true, now }, viewer),
+      projectId
+        ? listFacebookPages({ projectId })
+        : viewer.role === "SUPER_ADMIN"
+          ? listFacebookPages()
+          : Promise.resolve([]),
+      getReferenceData(projectId, viewer).catch(() => null),
+    ]);
+  } catch (err) {
+    const dbErr = classifyDatabaseError(err);
+    if (dbErr) return <DatabaseErrorNotice kind={dbErr} />;
+    throw err;
+  }
   const catalog = reference ? catalogOptionsFromReference(reference) : DEFAULT_LEAD_CATALOG;
   const assignees = reference?.assignees ?? [];
   const attrFields = reference?.attrFields ?? [];

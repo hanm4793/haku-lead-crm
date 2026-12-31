@@ -34,13 +34,57 @@ function createClient() {
   const url = connectionUrl();
 
   return postgres(url, {
-    // Supabase pooler chạy ở transaction mode nên không dùng được prepared
+    // Pooler chạy ở transaction mode nên không dùng được prepared
     // statement — bật prepare sẽ lỗi ngay từ truy vấn thứ hai.
     prepare: false,
-    max: 10,
-    idle_timeout: 20,
+    // Giữ pool gọn + giải phóng kết nối nhàn rỗi sớm để Neon auto-suspend nhanh, tiết kiệm CU-hours.
+    max: 5,
+    idle_timeout: 10,
     connect_timeout: 15,
   });
+}
+
+export type DatabaseErrorKind = "quota_exceeded" | "unavailable";
+
+export function classifyDatabaseError(err: unknown): DatabaseErrorKind | null {
+  if (!err || typeof err !== "object") return null;
+  const record = err as { code?: unknown; message?: unknown; cause?: unknown };
+  const code = typeof record.code === "string" ? record.code : "";
+  const message = typeof record.message === "string" ? record.message.toLowerCase() : "";
+
+  if (
+    code === "53000" ||
+    code === "53100" ||
+    code === "53200" ||
+    code === "53300" ||
+    code === "53400" ||
+    message.includes("exceeded the quota") ||
+    message.includes("compute time quota") ||
+    message.includes("data transfer quota")
+  ) {
+    return "quota_exceeded";
+  }
+
+  if (
+    code === "ECONNREFUSED" ||
+    code === "ETIMEDOUT" ||
+    code === "CONNECT_TIMEOUT" ||
+    code === "57P01" ||
+    code === "57P02" ||
+    code === "57P03" ||
+    code === "08001" ||
+    code === "08006" ||
+    message.includes("connect_timeout") ||
+    message.includes("connection terminated")
+  ) {
+    return "unavailable";
+  }
+
+  if (record.cause) {
+    return classifyDatabaseError(record.cause);
+  }
+
+  return null;
 }
 
 export function getDb(): Db {
